@@ -13,7 +13,7 @@ func TestDeleteTaskTrafficHostsUseOneLockedTransaction(t *testing.T) {
 	dsn := testDSN(t)
 	d, err := Open(dsn)
 	if err != nil {
-		SkipPGUnavailable(t, err)
+		t.Skipf("postgres unavailable (%v) - skipping", err)
 	}
 	defer d.Close()
 
@@ -168,7 +168,7 @@ func openTaskDeleteTestDB(t *testing.T, dsn string) (*DB, int) {
 	if err := sqlDB.QueryRow(`SELECT pg_backend_pid()`).Scan(&pid); err != nil {
 		t.Fatal(err)
 	}
-	return &DB{sqlDB}, pid
+	return &DB{DB: sqlDB}, pid
 }
 
 func waitForTaskDeleteBlock(observer *DB, pid int, done <-chan error) error {

@@ -22,7 +22,7 @@ type ChatMentionPage struct {
 	NextCursor string        `json:"next_cursor,omitempty"`
 }
 
-var ErrInvalidChatMentionCursor = errors.New("invalid pagination cursor, please search again")
+var ErrInvalidChatMentionCursor = errors.New("分页位置无效，请重新搜索")
 
 type chatMentionCursor struct {
 	ID    int64  `json:"id"`
@@ -34,7 +34,7 @@ type chatMentionCursor struct {
 
 func ValidChatMentionKind(kind string) bool {
 	switch kind {
-	case "finding", "company", "asset", "endpoint", "ip", "app", "root_domain", "subdomain", "service":
+	case "task", "schedule", "finding", "company", "asset", "endpoint", "ip", "app", "root_domain", "subdomain", "service":
 		return true
 	}
 	return false
@@ -52,7 +52,7 @@ func (d *DB) SearchChatMentions(ctx context.Context, kind, query string) ([]Chat
 func (d *DB) SearchChatMentionsPage(ctx context.Context, kind, query, cursor string) (ChatMentionPage, error) {
 	page := ChatMentionPage{Items: make([]ChatMention, 0)}
 	if kind != "" && !ValidChatMentionKind(kind) {
-		return page, fmt.Errorf("unsupported mention kind")
+		return page, fmt.Errorf("不支持的引用类型")
 	}
 	var after chatMentionCursor
 	if cursor != "" {
@@ -68,6 +68,29 @@ func (d *DB) SearchChatMentionsPage(ctx context.Context, kind, query, cursor str
 	pattern := "%" + strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(query) + "%"
 	rows, err := d.QueryContext(ctx, `
 SELECT kind, id, left(label, 160), left(description, 240) FROM (
+ (SELECT 'task' AS kind, id,
+         COALESCE(NULLIF(name,''), NULLIF(description,''), '任务 #'||id::text) AS label,
+         concat_ws(' · ', status, NULLIF(left(goal, 160), ''), NULLIF(left(description, 120), '')) AS description
+  FROM tasks WHERE deleted_at IS NULL AND ($1='' OR $1='task') AND
+    ($2='' OR id::text=$2 OR concat_ws(' ', name, description, goal, remark) ILIKE $3)
+    AND ($4::bigint=0 OR (id::text=$2)<$6 OR ((id::text=$2)=$6 AND (id<$4 OR (id=$4 AND 'task'>$5))))
+  ORDER BY (id::text=$2) DESC, id DESC LIMIT 21)
+ UNION ALL
+ (SELECT 'schedule' AS kind, id,
+         COALESCE(NULLIF(name,''), '计划任务 #'||id::text) AS label,
+         concat_ws(' · ',
+           status,
+           CASE WHEN schedule_type='once'
+             THEN concat_ws(' ~ ', to_char(run_date,'YYYY-MM-DD'), to_char(end_date,'YYYY-MM-DD'))
+             ELSE 'weekly:'||weekdays END,
+           to_char(start_time,'HH24:MI') || CASE WHEN end_time IS NOT NULL THEN '-'||to_char(end_time,'HH24:MI') ELSE '+' END,
+           NULLIF(left(remark, 120), '')
+         ) AS description
+  FROM task_schedules WHERE ($1='' OR $1='schedule') AND
+    ($2='' OR id::text=$2 OR concat_ws(' ', name, remark, schedule_type, status) ILIKE $3)
+    AND ($4::bigint=0 OR (id::text=$2)<$6 OR ((id::text=$2)=$6 AND (id<$4 OR (id=$4 AND 'schedule'>$5))))
+  ORDER BY (id::text=$2) DESC, id DESC LIMIT 21)
+ UNION ALL
  (SELECT 'finding' AS kind, id, COALESCE(NULLIF(name,''), vulnclass) AS label,
          concat_ws(' · ', severity, status, left(summary, 160)) AS description
   FROM findings WHERE ($1='' OR $1='finding') AND
@@ -82,7 +105,7 @@ SELECT kind, id, left(label, 160), left(description, 240) FROM (
  UNION ALL
  (SELECT type, id,
     CASE WHEN type='endpoint' THEN concat_ws(' ',NULLIF(method,''),url)
-         ELSE COALESCE(NULLIF(app_name,''),NULLIF(url,''),NULLIF(domain,''),NULLIF(ip,''),NULLIF(bundle_id,''),'Asset #'||id::text) END,
+         ELSE COALESCE(NULLIF(app_name,''),NULLIF(url,''),NULLIF(domain,''),NULLIF(ip,''),NULLIF(bundle_id,''),'资产 #'||id::text) END,
     concat_ws(' · ',type,NULLIF(page_title,''),NULLIF(service_name,''),NULLIF(bundle_id,''),NULLIF(ip,''),port::text)
   FROM assets WHERE ($1='' OR $1='asset' OR type=$1) AND
     ($2='' OR id::text=$2 OR concat_ws(' ',domain,root_domain,ip,url,app_name,bundle_id,page_title,service_name,method) ILIKE $3)

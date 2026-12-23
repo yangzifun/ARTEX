@@ -54,6 +54,7 @@ var knownArrayFields = map[string]string{
 
 // knownNumericFields maps DSL field name → SQL column name (integer).
 var knownNumericFields = map[string]string{
+	"id":          "id",
 	"port":        "port",
 	"status_code": "status_code",
 	"status":      "status_code",
@@ -136,15 +137,9 @@ func tokenize(s string) ([]tok, error) {
 //   and_expr = atom    (AND atom)*
 //   atom     = FIELD | BARE | '(' expr ')'
 
-const (
-	dslMaxLen   = 4096
-	dslMaxDepth = 32
-)
-
 type dslParser struct {
 	tokens []tok
 	pos    int
-	depth  int
 }
 
 func (p *dslParser) peek() tok {
@@ -207,25 +202,20 @@ func (p *dslParser) parseAtom() (*astNode, error) {
 		p.consume()
 		return leafNode(*t.expr), nil
 	case tkLP:
-		if p.depth >= dslMaxDepth {
-			return nil, fmt.Errorf("DSL syntax error: nested parentheses too deep")
-		}
-		p.depth++
 		p.consume()
 		node, err := p.parseOr()
-		p.depth--
 		if err != nil {
 			return nil, err
 		}
 		if p.peek().kind != tkRP {
-			return nil, fmt.Errorf("DSL syntax error: missing closing parenthesis ')'")
+			return nil, fmt.Errorf("DSL 语法错误：缺少右括号 ')'")
 		}
 		p.consume()
 		return node, nil
 	case tkEOF:
-		return nil, fmt.Errorf("DSL syntax error: incomplete expression")
+		return nil, fmt.Errorf("DSL 语法错误：表达式不完整")
 	default:
-		return nil, fmt.Errorf("DSL syntax error: unexpected token '%s'", t.kind)
+		return nil, fmt.Errorf("DSL 语法错误：意外的 token '%s'", t.kind)
 	}
 }
 
@@ -245,9 +235,6 @@ func ParseDSL(s string) (*astNode, error) {
 	if strings.TrimSpace(s) == "" {
 		return nil, nil
 	}
-	if len(s) > dslMaxLen {
-		return nil, fmt.Errorf("DSL query is too long")
-	}
 	tokens, err := tokenize(s)
 	if err != nil {
 		return nil, err
@@ -258,7 +245,7 @@ func ParseDSL(s string) (*astNode, error) {
 		return nil, err
 	}
 	if p.peek().kind != tkEOF {
-		return nil, fmt.Errorf("DSL syntax error: unexpected content '%s'", p.peek().kind)
+		return nil, fmt.Errorf("DSL 语法错误：意外的内容 '%s'", p.peek().kind)
 	}
 	return node, nil
 }
@@ -302,11 +289,7 @@ func (b *whereBuilder) build(node *astNode) (string, error) {
 			}
 			parts = append(parts, "("+clause+")")
 		}
-		// The whole disjunction must be parenthesised: callers append their own
-		// clauses with AND (the task scope in QueryDSLInScope, the type filter),
-		// and AND binds tighter than OR, so "(a) OR (b) AND scope" would let the
-		// first branch escape the scope.
-		return "(" + strings.Join(parts, " OR ") + ")", nil
+		return strings.Join(parts, " OR "), nil
 	case "leaf":
 		return b.buildLeaf(*node.expr)
 	}
@@ -334,51 +317,32 @@ func (b *whereBuilder) buildLeaf(e Expr) (string, error) {
 	if f == "task_id" {
 		n, err := strconv.ParseInt(e.Value, 10, 64)
 		if err != nil {
-			return "", fmt.Errorf("task_id requires an integer value: %s", e.Value)
+			return "", fmt.Errorf("task_id 需要整数值: %s", e.Value)
 		}
-		switch e.Op {
-		case "=", "==":
-			return b.next(n) + " = ANY(task_ids)", nil
-		case "!=":
-			return "NOT (" + b.next(n) + " = ANY(task_ids))", nil
-		default:
-			return "", fmt.Errorf("field %s does not support operator %s", f, e.Op)
-		}
+		return b.next(n) + " = ANY(task_ids)", nil
 	}
 
 	// company_id: exact integer
 	if f == "company_id" {
 		n, err := strconv.ParseInt(e.Value, 10, 64)
 		if err != nil {
-			return "", fmt.Errorf("company_id requires an integer value: %s", e.Value)
+			return "", fmt.Errorf("company_id 需要整数值: %s", e.Value)
 		}
-		switch e.Op {
-		case "=", "==":
-			return "company_id = " + b.next(n), nil
-		case "!=":
-			// An asset without a company is not in the excluded company.
-			return "company_id IS DISTINCT FROM " + b.next(n), nil
-		default:
-			return "", fmt.Errorf("field %s does not support operator %s", f, e.Op)
-		}
+		return "company_id = " + b.next(n), nil
 	}
 
 	// numeric fields
 	if col, ok := knownNumericFields[f]; ok {
 		n, err := strconv.Atoi(e.Value)
 		if err != nil {
-			return "", fmt.Errorf("field %s requires an integer value: %s", f, e.Value)
+			return "", fmt.Errorf("字段 %s 需要整数值: %s", f, e.Value)
 		}
 		op := e.Op
 		if op == "==" {
 			op = "="
 		}
 		if op != "=" && op != "!=" && op != ">" && op != ">=" && op != "<" && op != "<=" {
-			return "", fmt.Errorf("field %s does not support operator %s", f, e.Op)
-		}
-		if op == "!=" {
-			// An asset without the field does not have the excluded value.
-			op = "IS DISTINCT FROM"
+			return "", fmt.Errorf("字段 %s 不支持运算符 %s", f, e.Op)
 		}
 		return fmt.Sprintf("%s %s %s", col, op, b.next(n)), nil
 	}
@@ -394,7 +358,7 @@ func (b *whereBuilder) buildLeaf(e Expr) (string, error) {
 			p := b.next("%" + e.Value + "%")
 			return "EXISTS (SELECT 1 FROM unnest(" + col + ") t(v) WHERE v ILIKE " + p + ")", nil
 		default:
-			return "", fmt.Errorf("array field %s does not support operator %s", f, e.Op)
+			return "", fmt.Errorf("数组字段 %s 不支持运算符 %s", f, e.Op)
 		}
 	}
 
@@ -406,15 +370,13 @@ func (b *whereBuilder) buildLeaf(e Expr) (string, error) {
 		case "==":
 			return col + " = " + b.next(e.Value), nil
 		case "!=":
-			// NOT ILIKE on NULL is NULL, which would also drop the assets that
-			// have no value for the field; they do not match, so keep them.
-			return "(" + col + " IS NULL OR " + col + " NOT ILIKE " + b.next("%"+e.Value+"%") + ")", nil
+			return col + " NOT ILIKE " + b.next("%"+e.Value+"%"), nil
 		default:
-			return "", fmt.Errorf("string field %s does not support operator %s", f, e.Op)
+			return "", fmt.Errorf("字符串字段 %s 不支持运算符 %s", f, e.Op)
 		}
 	}
 
-	return "", fmt.Errorf("unknown field: %s", f)
+	return "", fmt.Errorf("未知字段: %s", f)
 }
 
 func buildDSLWhere(node *astNode) (string, []any, error) {
@@ -520,12 +482,6 @@ func ValidateDSL(dsl string) error {
 // type), for server-side pagination — same WHERE as QueryDSL, without LIMIT/OFFSET.
 // taskID > 0 scopes the count to assets attached to that task.
 func (s *AssetStore) CountDSL(dsl, typ string, taskID int64) (int, error) {
-	return s.CountDSLForCompany(dsl, typ, taskID, 0)
-}
-
-// CountDSLForCompany is CountDSL narrowed to one company's assets (companyID > 0).
-// The company clause is ANDed outside the compiled DSL, so no DSL text can escape it.
-func (s *AssetStore) CountDSLForCompany(dsl, typ string, taskID, companyID int64) (int, error) {
 	node, err := ParseDSL(dsl)
 	if err != nil {
 		return 0, err
@@ -534,6 +490,7 @@ func (s *AssetStore) CountDSLForCompany(dsl, typ string, taskID, companyID int64
 	if err != nil {
 		return 0, err
 	}
+	where = "(" + where + ")"
 	if typ != "" {
 		args = append(args, typ)
 		where += fmt.Sprintf(" AND type = $%d", len(args))
@@ -541,10 +498,6 @@ func (s *AssetStore) CountDSLForCompany(dsl, typ string, taskID, companyID int64
 	if taskID > 0 {
 		args = append(args, taskID)
 		where += fmt.Sprintf(" AND $%d = ANY(task_ids)", len(args))
-	}
-	if companyID > 0 {
-		args = append(args, companyID)
-		where += fmt.Sprintf(" AND company_id = $%d", len(args))
 	}
 	var n int
 	err = s.db.QueryRow("SELECT count(*) FROM assets WHERE "+where, args...).Scan(&n)
@@ -556,12 +509,6 @@ func (s *AssetStore) CountDSLForCompany(dsl, typ string, taskID, companyID int64
 // taskID > 0 scopes results to assets attached to that task and hydrates each
 // row's per-task source metadata (as QueryByTask does).
 func (s *AssetStore) QueryDSL(dsl, typ string, taskID int64, limit, offset int) ([]*Asset, error) {
-	return s.QueryDSLForCompany(dsl, typ, taskID, 0, limit, offset)
-}
-
-// QueryDSLForCompany is QueryDSL narrowed to one company's assets (companyID > 0).
-// The company clause is ANDed outside the compiled DSL, so no DSL text can escape it.
-func (s *AssetStore) QueryDSLForCompany(dsl, typ string, taskID, companyID int64, limit, offset int) ([]*Asset, error) {
 	if limit <= 0 {
 		limit = 50
 	}
@@ -576,6 +523,7 @@ func (s *AssetStore) QueryDSLForCompany(dsl, typ string, taskID, companyID int64
 	if err != nil {
 		return nil, err
 	}
+	where = "(" + where + ")"
 	if typ != "" {
 		args = append(args, typ)
 		where += fmt.Sprintf(" AND type = $%d", len(args))
@@ -583,10 +531,6 @@ func (s *AssetStore) QueryDSLForCompany(dsl, typ string, taskID, companyID int64
 	if taskID > 0 {
 		args = append(args, taskID)
 		where += fmt.Sprintf(" AND $%d = ANY(task_ids)", len(args))
-	}
-	if companyID > 0 {
-		args = append(args, companyID)
-		where += fmt.Sprintf(" AND company_id = $%d", len(args))
 	}
 	args = append(args, limit, offset)
 	q := assetSelectCols + " WHERE " + where +
@@ -608,13 +552,9 @@ func (s *AssetStore) QueryDSLForCompany(dsl, typ string, taskID, companyID int64
 	return assets, nil
 }
 
-// QueryDSLInScope is QueryDSL restricted to assets that BELONG to taskID's (and its
-// direct source tasks') declared scope — membership, not literal value: a
-// root_domain scope returns every subdomain / service / endpoint under it. This is
-// the agent-facing list_assets path, so an agent queries the task's relevant assets
-// instead of the whole shared library. taskID<=0 (non-task contexts: Auto / pentest /
-// chat) has no scope to honor and falls back to the plain global QueryDSL. Rows carry
-// the same per-task source metadata as QueryByTask.
+// QueryDSLInScope applies the task's live asset-sharing policy. By default only
+// owned and directly related assets are visible; sharing enables global reads.
+// Non-task contexts (taskID<=0) retain global reads.
 func (s *AssetStore) QueryDSLInScope(dsl, typ string, taskID int64, limit, offset int) ([]*Asset, error) {
 	if taskID <= 0 {
 		return s.QueryDSL(dsl, typ, 0, limit, offset)
@@ -636,6 +576,7 @@ func (s *AssetStore) QueryDSLInScope(dsl, typ string, taskID int64, limit, offse
 	}
 	args := []any{taskID}
 	args = append(args, dslArgs...)
+	where = "(" + where + ")"
 	if typ != "" {
 		args = append(args, typ)
 		where += fmt.Sprintf(" AND type = $%d", len(args))
@@ -659,10 +600,8 @@ func (s *AssetStore) QueryDSLInScope(dsl, typ string, taskID int64, limit, offse
 	return assets, nil
 }
 
-// GetByIDsInScope is GetByIDs restricted to ids that BELONG to taskID's (and its
-// direct source tasks') declared scope, so an agent cannot reach out-of-scope
-// assets by id. taskID<=0 (non-task contexts) falls back to the global GetByIDs.
-// Out-of-scope ids are silently dropped from the result (not an error).
+// GetByIDsInScope applies the same visibility policy to explicit ID reads.
+// Invisible IDs are omitted. Non-task contexts retain global reads.
 func (s *AssetStore) GetByIDsInScope(taskID int64, ids []int64) ([]*Asset, error) {
 	if taskID <= 0 {
 		return s.GetByIDs(ids)

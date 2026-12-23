@@ -7,7 +7,6 @@ import (
 	"log"
 	"math"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -17,7 +16,9 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/internal/sandbox"
 	"github.com/Autumn-27/artex/sidequestion"
+	"github.com/Autumn-27/norma/llm"
 )
 
 const (
@@ -28,10 +29,10 @@ const (
 
 func decodeConversationRequest(w http.ResponseWriter, r *http.Request, value any) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, maxConversationRequestBytes)
-	if err := decode(w, r, value); err != nil {
+	if err := decode(r, value); err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
-			writeErr(w, http.StatusRequestEntityTooLarge, "Request body too large")
+			writeErr(w, http.StatusRequestEntityTooLarge, "请求正文过大")
 		} else {
 			writeErr(w, http.StatusBadRequest, err.Error())
 		}
@@ -57,18 +58,40 @@ func (s *Server) pgListConversations(w http.ResponseWriter, r *http.Request) {
 	if pg == nil {
 		return
 	}
-	cs, err := pg.ListConversations()
+	q := r.URL.Query()
+	page, limit, offset := parseListPageParams(q, defaultListPageSize, maxListPageSize)
+	var cs []*db.Conversation
+	var total int
+	var err error
+	if raw := q.Get("task_id"); raw != "" {
+		id, perr := strconv.ParseInt(raw, 10, 64)
+		if perr != nil {
+			writeErr(w, 400, "task_id 必须是数字")
+			return
+		}
+		cs, err = pg.ListConversationsByTask(id)
+		total = len(cs)
+	} else {
+		cs, total, err = pg.ListConversationsPage(q.Get("q"), q.Get("agent_key"), limit, offset)
+	}
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	s.fillConversationSandboxes(cs)
 	items := make([]conversationListItem, 0, len(cs))
 	s.chatMu.Lock()
 	for _, c := range cs {
 		items = append(items, conversationListItem{Conversation: c, Running: s.chatBusy[s.convBusyKey(c.ID)]})
 	}
 	s.chatMu.Unlock()
-	writeJSON(w, 200, map[string]any{"conversations": items})
+	writeJSON(w, 200, map[string]any{
+		"conversations": items,
+		"total":         total,
+		"page":          page,
+		"page_size":     limit,
+		"has_more":      offset+len(items) < total,
+	})
 }
 
 func (s *Server) pgCreateConversation(w http.ResponseWriter, r *http.Request) {
@@ -80,18 +103,17 @@ func (s *Server) pgCreateConversation(w http.ResponseWriter, r *http.Request) {
 		AgentKey     string `json:"agent_key"`
 		Title        string `json:"title"`
 		LLMProfileID *int64 `json:"llm_profile_id"`
-		TargetGate   bool   `json:"target_gate"` // approval gate for asset targets, opt-in
 	}
 	if !decodeConversationRequest(w, r, &req) {
 		return
 	}
 	req.AgentKey = strings.TrimSpace(req.AgentKey)
 	if req.AgentKey == "" {
-		writeErr(w, 400, "agent_key cannot be empty")
+		writeErr(w, 400, "agent_key 不能为空")
 		return
 	}
 	if utf8.RuneCountInString(req.AgentKey) > maxConversationAgentKeyRunes {
-		writeErr(w, 400, fmt.Sprintf("agent_key must be at most %d characters", maxConversationAgentKeyRunes))
+		writeErr(w, 400, fmt.Sprintf("agent_key 最多 %d 个字符", maxConversationAgentKeyRunes))
 		return
 	}
 	a, err := pg.GetAgentByKey(req.AgentKey)
@@ -100,28 +122,33 @@ func (s *Server) pgCreateConversation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if a == nil {
-		writeErr(w, 404, "agent not found")
+		writeErr(w, 404, "agent 不存在")
 		return
 	}
 	if req.LLMProfileID != nil {
+		if p, err := pg.ProfileByID(*req.LLMProfileID); err == nil && p != nil && p.Format == "jev" {
+			writeErr(w, 400, db.ErrJevProfileJudgeOnly.Error())
+			return
+		}
 		if _, ok := s.loadProfileConfig(*req.LLMProfileID); !ok {
-			writeErr(w, 400, "The specified LLM profile does not exist or is not usable (no API key for the key-requiring formats)")
+			writeErr(w, 400, "指定的 LLM 配置不存在或未设置 API Key")
 			return
 		}
 	}
 	title := strings.TrimSpace(req.Title)
 	if title == "" {
-		title = "New conversation"
+		title = "新对话"
 	}
 	if utf8.RuneCountInString(title) > maxConversationTitleRunes {
-		writeErr(w, 400, fmt.Sprintf("Title must be at most %d characters", maxConversationTitleRunes))
+		writeErr(w, 400, fmt.Sprintf("标题最多 %d 个字符", maxConversationTitleRunes))
 		return
 	}
-	c, err := pg.CreateConversationGated(req.AgentKey, title, req.LLMProfileID, req.TargetGate)
+	c, err := pg.CreateConversation(req.AgentKey, title, req.LLMProfileID)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	s.fillConversationSandbox(c)
 	writeJSON(w, 200, c)
 }
 
@@ -137,8 +164,12 @@ func (s *Server) pgUpdateConversation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.LLMProfileID != nil {
+		if p, err := pg.ProfileByID(*req.LLMProfileID); err == nil && p != nil && p.Format == "jev" {
+			writeErr(w, 400, db.ErrJevProfileJudgeOnly.Error())
+			return
+		}
 		if _, ok := s.loadProfileConfig(*req.LLMProfileID); !ok {
-			writeErr(w, 400, "The specified LLM profile does not exist or is not usable (no API key for the key-requiring formats)")
+			writeErr(w, 400, "指定的 LLM 配置不存在或未设置 API Key")
 			return
 		}
 	}
@@ -178,30 +209,29 @@ func (s *Server) pgRenameConversation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Title      *string `json:"title"`
-		Pinned     *bool   `json:"pinned"`
-		TargetGate *bool   `json:"target_gate"`
+		Title  *string `json:"title"`
+		Pinned *bool   `json:"pinned"`
 	}
 	if !decodeConversationRequest(w, r, &req) {
 		return
 	}
-	if req.Title == nil && req.Pinned == nil && req.TargetGate == nil {
-		writeErr(w, 400, "Provide at least title, pinned or target_gate")
+	if req.Title == nil && req.Pinned == nil {
+		writeErr(w, 400, "至少需要提供 title 或 pinned")
 		return
 	}
 	if req.Title != nil {
 		title := strings.TrimSpace(*req.Title)
 		if title == "" {
-			writeErr(w, 400, "Title cannot be empty")
+			writeErr(w, 400, "标题不能为空")
 			return
 		}
 		if utf8.RuneCountInString(title) > maxConversationTitleRunes {
-			writeErr(w, 400, fmt.Sprintf("Title must be at most %d characters", maxConversationTitleRunes))
+			writeErr(w, 400, fmt.Sprintf("标题最多 %d 个字符", maxConversationTitleRunes))
 			return
 		}
 		req.Title = &title
 	}
-	updated, err := pg.UpdateConversation(c.ID, db.ConversationPatch{Title: req.Title, Pinned: req.Pinned, TargetGate: req.TargetGate})
+	updated, err := pg.UpdateConversation(c.ID, db.ConversationPatch{Title: req.Title, Pinned: req.Pinned})
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -210,6 +240,7 @@ func (s *Server) pgRenameConversation(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "conversation not found")
 		return
 	}
+	s.fillConversationSandbox(updated)
 	writeJSON(w, 200, updated)
 }
 
@@ -224,17 +255,14 @@ func (s *Server) pgDeleteConversation(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	s.removeConversationSpill(c.ID)
-	writeJSON(w, 200, map[string]any{"deleted": c.ID})
-}
-
-// removeConversationSpill removes the command-output spill directory of a deleted
-// conversation's chat session (<data>/spill/sessions/conv-<id>).
-func (s *Server) removeConversationSpill(id int64) {
-	dir := agent.SessionSpillDir(s.m.dir, s.convBusyKey(id))
-	if err := os.RemoveAll(dir); err != nil {
-		log.Printf("[conv %d] remove the spill directory %s: %v", id, dir, err)
+	if mgr := sandbox.Default(); mgr != nil && mgr.Enabled() {
+		go func(sessionID string) {
+			rctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			_ = mgr.Remove(rctx, sandbox.Target{Scope: sandbox.ScopeSession, OwnerID: sessionID})
+		}(s.convBusyKey(c.ID))
 	}
+	writeJSON(w, 200, map[string]any{"deleted": c.ID})
 }
 
 const maxConversationDeleteBatch = 100
@@ -273,7 +301,7 @@ func (s *Server) pgDeleteConversationsBatch(w http.ResponseWriter, r *http.Reque
 	seen := make(map[int64]struct{}, len(request.IDs))
 	for _, id := range request.IDs {
 		if id <= 0 {
-			writeErr(w, http.StatusBadRequest, "invalid conversation id")
+			writeErr(w, http.StatusBadRequest, "对话 id 无效")
 			return
 		}
 		if _, exists := seen[id]; exists {
@@ -283,7 +311,7 @@ func (s *Server) pgDeleteConversationsBatch(w http.ResponseWriter, r *http.Reque
 		ids = append(ids, id)
 	}
 	if len(ids) == 0 || len(ids) > maxConversationDeleteBatch {
-		writeErr(w, http.StatusBadRequest, fmt.Sprintf("ids must contain 1-%d entries", maxConversationDeleteBatch))
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("ids 数量必须为 1-%d", maxConversationDeleteBatch))
 		return
 	}
 	for _, id := range ids {
@@ -295,10 +323,19 @@ func (s *Server) pgDeleteConversationsBatch(w http.ResponseWriter, r *http.Reque
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if mgr := sandbox.Default(); mgr != nil && mgr.Enabled() && len(deleted) > 0 {
+		deletedCopy := append([]int64(nil), deleted...)
+		go func() {
+			rctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			for _, id := range deletedCopy {
+				_ = mgr.Remove(rctx, sandbox.Target{Scope: sandbox.ScopeSession, OwnerID: s.convBusyKey(id)})
+			}
+		}()
+	}
 	deletedSet := make(map[int64]struct{}, len(deleted))
 	for _, id := range deleted {
 		deletedSet[id] = struct{}{}
-		s.removeConversationSpill(id)
 	}
 	items := make([]conversationDeleteItem, 0, len(ids))
 	for _, id := range ids {
@@ -323,16 +360,16 @@ func (s *Server) pgConversationMessages(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	q := r.URL.Query()
+	limit := atoiDefault(q.Get("limit"), 200)
 	s.chatMu.Lock()
 	running := s.chatBusy[s.convBusyKey(c.ID)]
 	s.chatMu.Unlock()
 
 	// Incremental tail: ?since=N returns steps after id N (ASC) — used by the live
-	// poll and the post-send fetch. Capped so a huge limit cannot materialise the
-	// whole transcript in one response.
+	// poll and the post-send fetch. A generous cap so a burst is never dropped.
 	if sv := q.Get("since"); sv != "" {
 		since, _ := strconv.ParseInt(sv, 10, 64)
-		items, cursor, err := pg.ConvActivityList(c.ID, since, 1000)
+		items, cursor, err := pg.ConvActivityList(c.ID, since, max(limit, 1000))
 		if err != nil {
 			writeErr(w, 500, err.Error())
 			return
@@ -345,7 +382,7 @@ func (s *Server) pgConversationMessages(w http.ResponseWriter, r *http.Request) 
 	// the page of older steps ending before id N. hasMore lets the client stop
 	// loading earlier history once the top of the thread is reached.
 	before, _ := strconv.ParseInt(q.Get("before"), 10, 64)
-	items, hasMore, err := pg.ConvActivityPage(c.ID, before, convMessageLimit(q.Get("limit"), 200, 200))
+	items, hasMore, err := pg.ConvActivityPage(c.ID, before, limit)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -355,19 +392,6 @@ func (s *Server) pgConversationMessages(w http.ResponseWriter, r *http.Request) 
 		cursor = items[n-1].ID
 	}
 	writeJSON(w, 200, map[string]any{"items": activityDTOs(items), "cursor": cursor, "running": running, "hasMore": hasMore})
-}
-
-// convMessageLimit clamps a page size. Missing or invalid values use def; the
-// result is at most cap so a huge query cannot materialise the whole transcript.
-func convMessageLimit(raw string, maxN, def int) int {
-	n := atoiDefault(raw, def)
-	if n < 1 {
-		n = def
-	}
-	if n > maxN {
-		n = maxN
-	}
-	return n
 }
 
 // pgConversationMsgDetail lazily returns one step's full detail blob.
@@ -419,15 +443,15 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 	}
 	var req struct {
 		Message     string           `json:"message"`
-		Attachments []chatAttachment `json:"attachments,omitempty"` // files uploaded via method 1 (paths relative to the conversation working dir)
+		Attachments []chatAttachment `json:"attachments,omitempty"` // 方式1 上传的文件(路径相对会话工作目录)
 	}
-	if err := decode(w, r, &req); err != nil {
+	if err := decode(r, &req); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
 	msg := strings.TrimSpace(req.Message)
 	if msg == "" && len(req.Attachments) == 0 {
-		writeErr(w, 400, "Message cannot be empty")
+		writeErr(w, 400, "消息不能为空")
 		return
 	}
 	agentMessage, ok := s.prepareChatMentionMessage(w, msg)
@@ -447,7 +471,7 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 	s.chatMu.Lock()
 	if s.chatBusy[busyKey] {
 		s.chatMu.Unlock()
-		writeErr(w, 409, "This conversation is still processing the previous message; please wait")
+		writeErr(w, 409, "该会话正在处理上一条消息，请稍候")
 		return
 	}
 	s.chatBusy[busyKey] = true
@@ -467,22 +491,88 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 	if _, err := pg.AppendConvActivity(c.ID, ua); err != nil {
 		log.Printf("[conv %d] append user msg failed: %v", c.ID, err)
 	}
-	if c.Title == "" || c.Title == "New conversation" {
+	if c.Title == "" || c.Title == "新对话" {
 		title := firstLine(msg, 40)
 		if title == "" {
-			title = "Message with attachments"
+			title = "附件消息"
 		}
 		_ = pg.RenameConversation(c.ID, title)
+		if s.m.pg.GetBool(db.SettingChatAutoTitle, false) {
+			conversationID := c.ID
+			agentKey := c.AgentKey
+			pinnedProfile := c.LLMProfileID
+			promptContent := msg
+			if len(req.Attachments) > 0 {
+				var names []string
+				for _, attachment := range req.Attachments {
+					if name := strings.TrimSpace(attachment.Name); name != "" {
+						names = append(names, name)
+					}
+				}
+				if len(names) > 0 {
+					if promptContent != "" {
+						promptContent += "\n"
+					}
+					promptContent += "附件：" + strings.Join(names, "、")
+				}
+			}
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				defer cancel()
+				profileID := s.effectiveProfileForAgent(agentKey, pinnedProfile)
+				var prov llm.Provider
+				providerOK := false
+				if profileID != nil {
+					prov, _, providerOK = s.providerForProfile(*profileID)
+				}
+				if !providerOK {
+					if active, activeErr := s.m.pg.ActiveProfile(); activeErr == nil && active != nil {
+						profileID = &active.ID
+						prov, _, providerOK = s.providerForProfile(active.ID)
+					} else if activeErr != nil {
+						log.Printf("[auto-title] conversation %d active profile lookup failed: %v", conversationID, activeErr)
+					}
+				}
+				if profileID == nil || !providerOK || prov == nil {
+					log.Printf("[auto-title] conversation %d: no effective profile", conversationID)
+					return
+				}
+				generated, err := agent.GenerateAutoTitle(ctx, prov, promptContent)
+				if err != nil {
+					log.Printf("[auto-title] conversation %d: %v", conversationID, err)
+					return
+				}
+				if !autoTitleIsUsable(generated) {
+					log.Printf("[auto-title] conversation %d: generated title is empty or placeholder", conversationID)
+					return
+				}
+				if err := s.m.pg.RenameConversationIfTitle(conversationID, generated, title); err != nil {
+					log.Printf("[auto-title] conversation %d rename failed: %v", conversationID, err)
+				}
+			}()
+		}
 	}
 	_ = pg.TouchConversation(c.ID)
 
-	// Append the uploaded files' ABSOLUTE paths so the ChatAgent opens them with its
-	// Read/Bash tools. baseDir = the agent's per-session CWD (<workDir>/sessions/
-	// conv-<id>/), matching chatUpload's landing dir and agent/chat.go's sessionWorkDir
-	// — busyKey == convBusyKey(c.ID) == "conv-<id>" == that session id.
+	// Append the uploaded files' paths so the ChatAgent opens them with its
+	// Read/Bash tools. In Docker sandbox mode the session directory is mounted
+	// at /workspace, so emit container paths (/workspace/uploads/...).
 	baseDir := filepath.Join(s.m.dir, "sessions", busyKey)
+	if mgr := sandbox.Default(); mgr != nil && mgr.Enabled() {
+		baseDir = sandbox.ContainerWorkDir
+	}
 	s.runConversation(c, composeAgentMessage(agentMessage, req.Attachments, baseDir), busyKey, msg)
 	writeJSON(w, 202, map[string]any{"status": "accepted"})
+}
+
+// autoTitleMayReplace protects a user's later rename while allowing the
+// asynchronous title completion to replace the initial placeholder/preview.
+func autoTitleMayReplace(current, initial string) bool {
+	return current == "" || current == "新对话" || current == initial
+}
+
+func autoTitleIsUsable(generated string) bool {
+	return generated != "" && generated != "新对话"
 }
 
 // runConversation runs ONE agent turn on a conversation in a background goroutine
@@ -503,8 +593,11 @@ func (s *Server) runConversation(c *db.Conversation, msg, busyKey string, userMe
 // run ends (clearing busyKey). runConversation wraps it in a goroutine for the
 // fire-and-forget chat path; the P3 trigger queue calls it directly so it can wait
 // for completion before starting the next queued fire for the same agent.
-func (s *Server) runConversationSync(c *db.Conversation, msg, busyKey string) {
+func (s *Server) runConversationSync(c *db.Conversation, msg, busyKey string, presetTarget ...sandbox.Target) {
 	ctx, cancel := s.conversationRunContext(c.ID, busyKey)
+	if len(presetTarget) > 0 && presetTarget[0].Valid() {
+		ctx = sandbox.WithTarget(ctx, presetTarget[0])
+	}
 	s.runConversationTurn(ctx, cancel, c, msg, busyKey)
 }
 
@@ -530,7 +623,35 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 	}()
 	// Only the first turn executes a historical retest. Follow-up conversation
 	// turns may explain the sealed result; the result tool refuses to overwrite it.
-	finishStatus, finishReason := "failed", "retest failed to start"
+	finishStatus, finishReason := "failed", "Agent 未能启动"
+	if c.AgentKey == "reporter" {
+		manualReview, err := s.isHistoricalFindingReview(c.ID)
+		if err != nil {
+			finishReason = err.Error()
+			_, _ = s.m.pg.Exec(`UPDATE finding_case_review_runs SET state='failed',error=$2 WHERE conversation_id=$1`, c.ID, finishReason)
+			return
+		}
+		if manualReview {
+			ctx = agent.WithFindingCaseReview(ctx)
+		}
+		defer func() {
+			state := "done"
+			reason := ""
+			if finishStatus != "completed" || ctx.Err() != nil {
+				state = "failed"
+				reason = finishReason
+				if ctx.Err() != nil {
+					reason = "整理已停止或服务关闭"
+				}
+			}
+			if state == "done" && manualReview {
+				if err := s.validateFindingReviewCompletion(c.ID); err != nil {
+					state, reason = "failed", err.Error()
+				}
+			}
+			_, _ = s.m.pg.Exec(`UPDATE finding_case_review_runs SET state=$2,error=$3 WHERE conversation_id=$1 AND state='running'`, c.ID, state, reason)
+		}()
+	}
 	if c.AgentKey == db.FindingRetestAgentKey {
 		// Read without the run cancellation so an immediate stop still seals pending.
 		r, err := s.m.pg.FindingRetestForConversation(context.Background(), c.ID)
@@ -538,7 +659,7 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 			// The sealing defer below needs r.ID, which we do not have here. Seal by
 			// conversation instead, otherwise the row stays 'pending' forever.
 			log.Printf("[conv %d] load retest: %v", c.ID, err)
-			if err := s.m.pg.FailPendingRetestForConversation(c.ID, "failed to read retest status; please start it again"); err != nil {
+			if err := s.m.pg.FailPendingRetestForConversation(c.ID, "复测状态读取失败，请重新发起"); err != nil {
 				log.Printf("[conv %d] seal retest: %v", c.ID, err)
 			}
 			return
@@ -546,7 +667,7 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 		if r != nil && r.Status == "pending" {
 			defer func() {
 				if ctx.Err() != nil {
-					finishStatus, finishReason = "stopped", "retest stopped or service shut down"
+					finishStatus, finishReason = "stopped", "复测已停止或服务已关闭"
 				}
 				s.finishRetest(r.ID, finishStatus, finishReason)
 			}()
@@ -580,24 +701,19 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 		webSearch = a.WebSearch
 	}
 	sessionID := s.convBusyKey(c.ID) // "conv-<id>" transcript session
+	ctx = s.ensureConversationSandbox(ctx, c)
 	emit := func(rec db.Activity) {
 		if _, err := pg.AppendConvActivity(c.ID, rec); err != nil {
 			log.Printf("[conv %d] append activity failed: %v", c.ID, err)
 		}
 	}
-	// Approval scope of this turn's tool calls for the target gate (chat and retester).
-	// The conversation's opt-in flag is the one read when the turn started: a
-	// switch through the API applies from the next turn.
-	gate := c.TargetGate
-	gctx := intercept.WithTargetScope(ctx, intercept.TargetScope{ConversationID: c.ID, Enabled: func() bool { return gate },
-		WaitBound: intercept.DefaultTargetWaitBound, Interceptor: s.m.interceptor})
-	// On a manual stop ctx is cancelled; Chat already emits a clean "stopped by the user"
+	// On a manual stop ctx is cancelled; Chat already emits a clean "已手动停止"
 	// step, so skip the raw-error entry — only surface genuine failures.
-	if _, err := ca.Chat(gctx, c.AgentKey, sessionID, msg, maxTurns, maxDuration, webSearch, emit); err != nil {
+	if _, err := ca.Chat(ctx, c.AgentKey, sessionID, msg, maxTurns, maxDuration, webSearch, emit); err != nil {
 		finishReason = err.Error()
 		if ctx.Err() == nil {
 			_, _ = pg.AppendConvActivity(c.ID, db.Activity{Worker: c.AgentKey, Kind: "text", IsError: true,
-				Summary: "(error: " + err.Error() + ")", Detail: err.Error()})
+				Summary: "（出错：" + err.Error() + "）", Detail: err.Error()})
 		}
 	} else {
 		finishStatus, finishReason = "completed", ""
@@ -605,16 +721,16 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 	_ = pg.TouchConversation(c.ID)
 }
 
-// triggerBehavior is an agent's cached P3 trigger post-processing policy (see the
+// triggerBehavior is an agent's cached P3 trigger post-processing策略 (see the
 // agents table trigger_* columns). Read once per fire in StartTriggeredRun so the
 // pump never touches the DB while holding queueMu.
 type triggerBehavior struct {
 	runMode     string // serial | parallel
-	mergeMode   string // by_task | all | none (used by serial; parallel ignores it, each fire gets its own conversation)
-	maxParallel int    // per-agent concurrency cap used by parallel; <=0 = unlimited
+	mergeMode   string // by_task | all | none (serial 用;parallel 忽略,每条各自一个会话)
+	maxParallel int    // parallel 用的每 agent 并发上限;<=0=不限
 }
 
-// readTriggerBehavior loads an agent's policy, falling back to safe defaults
+// readTriggerBehavior loads an agent's策略, falling back to safe defaults
 // (serial / all / 5) on any error or unknown enum value.
 func (s *Server) readTriggerBehavior(agentKey string) triggerBehavior {
 	b := triggerBehavior{runMode: "serial", mergeMode: "all", maxParallel: 5}
@@ -637,24 +753,42 @@ func (s *Server) readTriggerBehavior(agentKey string) triggerBehavior {
 }
 
 // StartTriggeredRun enqueues a P3 trigger fire for agentKey and pumps the queue. The
-// agent's policy decides concurrency + merge: serial → run one at a time (optionally
+// agent's策略 decides concurrency + merge: serial → run one at a time (optionally
 // merging by task / all / none); parallel → run each fire in its own concurrent
 // conversation up to trigger_max_parallel. Distinct agents always run concurrently.
 func (s *Server) StartTriggeredRun(agentKey, title, message string, taskID int64, mergeable bool, taskDesc, taskGoal string) {
+	s.startTriggeredRun(agentKey, title, message, taskID, mergeable, taskDesc, taskGoal, 0)
+}
+
+func (s *Server) StartTriggeredRunWithConversation(agentKey, title, message string, taskID int64, mergeable bool, taskDesc, taskGoal string, conversationID int64) {
+	s.startTriggeredRun(agentKey, title, message, taskID, mergeable, taskDesc, taskGoal, conversationID)
+}
+
+func (s *Server) startTriggeredRun(agentKey, title, message string, taskID int64, mergeable bool, taskDesc, taskGoal string, conversationID int64) {
 	if s.m.pg == nil || s.chatAgentRef() == nil {
 		return
 	}
-	cfg := s.readTriggerBehavior(agentKey) // DB read BEFORE the lock (never under queueMu)
-	// A conversation triggered by a gated task is gated (the flag only, never pins).
-	gated := false
-	if t, ok := s.m.Task(strconv.FormatInt(taskID, 10)); ok && taskID > 0 {
-		gated = t.targetGate.Load()
+	// A trigger body can outlive a prompt/trigger migration when it was queued
+	// before a restart. Never let the retired structured-reproduction contract
+	// enter a new reporter conversation; keep the tool event context after the
+	// marker so the report still has the original finding payload.
+	if agentKey == "reporter" && strings.Contains(message, "update_finding_reproduction") {
+		message = normalizeReporterTriggerMessage(message)
 	}
+	cfg := s.readTriggerBehavior(agentKey) // DB read BEFORE the lock (never under queueMu)
 	s.queueMu.Lock()
 	s.triggerCfg[agentKey] = cfg
-	s.triggerQ[agentKey] = append(s.triggerQ[agentKey], triggeredRun{agentKey: agentKey, title: title, message: message, taskID: taskID, taskDesc: taskDesc, taskGoal: taskGoal, mergeable: mergeable, targetGate: gated})
+	s.triggerQ[agentKey] = append(s.triggerQ[agentKey], triggeredRun{conversationID: conversationID, agentKey: agentKey, title: title, message: message, taskID: taskID, taskDesc: taskDesc, taskGoal: taskGoal, mergeable: mergeable})
 	s.pumpLocked(agentKey)
 	s.queueMu.Unlock()
+}
+
+func normalizeReporterTriggerMessage(message string) string {
+	const marker = "【本次由工具调用触发】"
+	if i := strings.Index(message, marker); i >= 0 {
+		return reporterToolCallMessage + message[i:]
+	}
+	return reporterToolCallMessage
 }
 
 // pumpLocked launches queued fires for one agent up to its concurrency limit, then
@@ -706,11 +840,17 @@ func (s *Server) runAndPump(agentKey string, item triggeredRun) {
 // Caller holds queueMu.
 func (s *Server) nextTriggerRun(agentKey string, cfg triggerBehavior) triggeredRun {
 	q := s.triggerQ[agentKey]
-	if cfg.runMode == "parallel" || cfg.mergeMode == "none" {
+	if q[0].conversationID > 0 || cfg.runMode == "parallel" || cfg.mergeMode == "none" {
 		s.triggerQ[agentKey] = q[1:]
 		return q[0]
 	}
-	if cfg.mergeMode == "all" {
+	hasManual := false
+	for _, item := range q {
+		if item.conversationID > 0 {
+			hasManual = true
+		}
+	}
+	if cfg.mergeMode == "all" && !hasManual {
 		s.triggerQ[agentKey] = q[:0:0]
 		return mergeAllRuns(q)
 	}
@@ -723,7 +863,7 @@ func (s *Server) nextTriggerRun(agentKey string, cfg triggerBehavior) triggeredR
 	group := []triggeredRun{head}
 	rest := q[:0:0] // keep non-matching items in order
 	for _, it := range q[1:] {
-		if it.mergeable && it.taskID == head.taskID {
+		if it.conversationID == 0 && it.mergeable && it.taskID == head.taskID {
 			group = append(group, it)
 		} else {
 			rest = append(rest, it)
@@ -745,9 +885,9 @@ func taskContextHeader(taskID int64, desc, goal string) string {
 		return ""
 	}
 	if goal != "" {
-		return fmt.Sprintf("[Task #%d %s (goal: %s)]", taskID, trunc(desc, 200), trunc(goal, 500))
+		return fmt.Sprintf("【任务 #%d %s（目标：%s）】", taskID, trunc(desc, 200), trunc(goal, 500))
 	}
-	return fmt.Sprintf("[Task #%d %s]", taskID, trunc(desc, 200))
+	return fmt.Sprintf("【任务 #%d %s】", taskID, trunc(desc, 200))
 }
 
 // finalTriggerMessage renders the message actually sent to the agent for a single
@@ -771,32 +911,21 @@ func mergeTriggeredRuns(items []triggeredRun) triggeredRun {
 	}
 	first := items[0]
 	var b strings.Builder
-	fmt.Fprintf(&b, "[This conversation merges task #%d's %d trigger events; handle them together]\n", first.taskID, len(items))
+	fmt.Fprintf(&b, "【本会话合并了任务 #%d 的 %d 条触发事件，请一并处理】\n", first.taskID, len(items))
 	if h := taskContextHeader(first.taskID, first.taskDesc, first.taskGoal); h != "" {
 		fmt.Fprintf(&b, "%s\n", h) // same task → task context appears once
 	}
 	for i, it := range items {
-		fmt.Fprintf(&b, "\n── trigger %d ──\n%s\n", i+1, it.message)
+		fmt.Fprintf(&b, "\n── 触发 %d ──\n%s\n", i+1, it.message)
 	}
 	return triggeredRun{
-		agentKey:   first.agentKey,
-		title:      fmt.Sprintf("Merged triggers · task#%d · %d items", first.taskID, len(items)),
-		message:    b.String(),
-		taskID:     first.taskID,
-		mergeable:  true,
-		targetGate: anyTriggerGated(items),
+		agentKey:  first.agentKey,
+		title:     fmt.Sprintf("合并触发 · task#%d · %d 条", first.taskID, len(items)),
+		message:   b.String(),
+		taskID:    first.taskID,
+		mergeable: true,
 		// taskDesc/taskGoal left empty: header already embedded above.
 	}
-}
-
-// anyTriggerGated reports whether any fire of a merged run came from a gated task.
-func anyTriggerGated(items []triggeredRun) bool {
-	for _, it := range items {
-		if it.targetGate {
-			return true
-		}
-	}
-	return false
 }
 
 // mergeAllRuns folds the ENTIRE queued burst into one run (merge_mode='all'),
@@ -819,7 +948,7 @@ func mergeAllRuns(items []triggeredRun) triggeredRun {
 		groups[it.taskID] = append(groups[it.taskID], it)
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "[This conversation merges %d queued trigger events across %d tasks; handle them together]\n", len(items), len(order))
+	fmt.Fprintf(&b, "【本会话合并了队列中的 %d 条触发事件（共 %d 个任务），请一并处理】\n", len(items), len(order))
 	seq := 0
 	for _, tid := range order {
 		g := groups[tid]
@@ -828,16 +957,16 @@ func mergeAllRuns(items []triggeredRun) triggeredRun {
 		}
 		for _, it := range g {
 			seq++
-			fmt.Fprintf(&b, "\n── trigger %d (task#%d) ──\n%s\n", seq, tid, it.message)
+			fmt.Fprintf(&b, "\n── 触发 %d（task#%d）──\n%s\n", seq, tid, it.message)
 		}
 	}
 	return triggeredRun{
-		agentKey:   first.agentKey,
-		title:      fmt.Sprintf("Merged triggers · all · %d items", len(items)),
-		message:    b.String(),
-		taskID:     first.taskID,
-		mergeable:  true,
-		targetGate: anyTriggerGated(items),
+		agentKey:  first.agentKey,
+		title:     fmt.Sprintf("合并触发 · 全部 · %d 条", len(items)),
+		message:   b.String(),
+		taskID:    first.taskID,
+		mergeable: true,
+		multiTask: len(order) > 1,
 		// taskDesc/taskGoal left empty: per-task headers already embedded above.
 	}
 }
@@ -848,12 +977,30 @@ func mergeAllRuns(items []triggeredRun) triggeredRun {
 func (s *Server) runTriggeredRun(item triggeredRun) {
 	defer func() {
 		if r := recover(); r != nil {
+			if item.conversationID > 0 {
+				_, _ = s.m.pg.Exec(`UPDATE finding_case_review_runs SET state='failed',error=$2 WHERE conversation_id=$1`, item.conversationID, fmt.Sprint(r))
+			}
 			log.Printf("[trigger] run for %s panicked: %v", item.agentKey, r)
 		}
 	}()
 	pg := s.m.pg
-	c, err := pg.CreateConversationGated(item.agentKey, firstLine(item.title, 60), nil, item.targetGate)
-	if err != nil {
+	var c *db.Conversation
+	var err error
+	if item.conversationID > 0 {
+		c, err = pg.GetConversation(item.conversationID)
+		_, _ = pg.Exec(`UPDATE finding_case_review_runs SET state='running' WHERE conversation_id=$1`, item.conversationID)
+	} else {
+		c, err = pg.CreateConversation(item.agentKey, firstLine(item.title, 60), nil)
+		if err == nil && c != nil && item.taskID > 0 {
+			if terr := pg.SetConversationTask(c.ID, item.taskID); terr != nil {
+				log.Printf("[trigger] bind conversation %d to task %d failed: %v", c.ID, item.taskID, terr)
+			}
+		}
+	}
+	if err != nil || c == nil {
+		if item.conversationID > 0 {
+			_, _ = pg.Exec(`UPDATE finding_case_review_runs SET state='failed',error='整理会话不可用' WHERE conversation_id=$1`, item.conversationID)
+		}
 		log.Printf("[trigger] create conversation for %s failed: %v", item.agentKey, err)
 		return
 	}
@@ -865,6 +1012,25 @@ func (s *Server) runTriggeredRun(item triggeredRun) {
 	s.chatMu.Lock()
 	s.chatBusy[busyKey] = true
 	s.chatMu.Unlock()
+	target := sandboxTargetForTrigger(item.agentKey, item.taskID, item.multiTask, c.ID)
+	if err := pg.SetConversationSandbox(c.ID, string(target.Scope), target.OwnerID); err != nil {
+		log.Printf("[trigger] save sandbox binding for conv %d failed: %v", c.ID, err)
+	} else {
+		c.SandboxScope = string(target.Scope)
+		c.SandboxOwnerID = target.OwnerID
+	}
+	if mgr := sandbox.Default(); mgr != nil && mgr.Enabled() && target.Valid() {
+		s.runConversationSync(c, msg, busyKey, target)
+		if target.Scope == sandbox.ScopeTask {
+			if t, ok := s.m.Task(target.OwnerID); !ok || s.resolvedTaskStatus(t) != "running" {
+				mgr.RequestIdleStop(target)
+			}
+		} else {
+			// Triggered one-shot sessions (no bound task) do not need to sit idle for 20m.
+			mgr.RequestIdleStop(target)
+		}
+		return
+	}
 	s.runConversationSync(c, msg, busyKey)
 }
 

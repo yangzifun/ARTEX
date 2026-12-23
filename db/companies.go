@@ -4,14 +4,14 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"log/slog"
+	"log"
 	"net"
 	"strings"
 	"unicode/utf8"
 )
 
 // =====================================================================
-// Company entity layer
+// 公司主体层
 // =====================================================================
 
 // Company is a row in the companies table.
@@ -52,10 +52,8 @@ var (
 )
 
 const (
-	// Company scope is not capped by rule count: scopes entered one IP / domain at
-	// a time easily run into the thousands, and a cap would just force users to
-	// split them across multiple companies. The request body size
-	// (server-side maxCompanyMutationBodyBytes) remains the backstop.
+	// 企业范围不限制规则条数:逐个 IP / 域名录入的范围动辄上千条,封顶只会逼用户
+	// 拆成多个企业。请求体大小(server 侧 maxCompanyMutationBodyBytes)仍然兜底。
 	//
 	// Raw and normalized textual scope payloads are bounded by Unicode rune
 	// count so multi-byte input is treated consistently by the API and DB layer.
@@ -71,12 +69,12 @@ func (e *CompanyScopeValidationError) Error() string { return e.Message }
 
 // ValidateCompanyScopeInputBounds applies request-wide limits before parsing.
 // Store methods call it again so non-HTTP callers cannot bypass the limits.
-// Only the length of a single rule is constrained; the number of rules is not.
+// 只约束单条规则的长度,不限制条数。
 func ValidateCompanyScopeInputBounds(inputs []ScopeInput) error {
 	for i, input := range inputs {
 		if utf8.RuneCountInString(input.Value) > MaxCompanyScopeRawRunes {
 			return &CompanyScopeValidationError{Message: fmt.Sprintf(
-				"company scope rule #%d raw value is too long: at most %d characters", i+1, MaxCompanyScopeRawRunes,
+				"企业范围第 %d 条原始值过长: 最多 %d 个字符", i+1, MaxCompanyScopeRawRunes,
 			)}
 		}
 	}
@@ -295,6 +293,153 @@ ORDER BY c.name`)
 	return out, nil
 }
 
+// ListCompaniesPage returns a paginated slice of companies with scope rules
+// batch-loaded in one query instead of N+1.
+func (s *CompanyStore) ListCompaniesPage(query string, limit, offset int) ([]*CompanyWithScope, int, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	q := strings.TrimSpace(query)
+	var (
+		total int
+		err   error
+	)
+	if q == "" {
+		err = s.db.QueryRow(`SELECT COUNT(*) FROM companies`).Scan(&total)
+	} else {
+		pat := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q) + "%"
+		err = s.db.QueryRow(`SELECT COUNT(*) FROM companies WHERE name ILIKE $1 ESCAPE '\'`, pat).Scan(&total)
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	out := []*CompanyWithScope{}
+	if offset >= total {
+		return out, total, nil
+	}
+	var rows *sql.Rows
+	if q == "" {
+		rows, err = s.db.Query(`
+SELECT c.id, c.name, c.nkey, c.logo, c.created_at::text, c.updated_at::text,
+       COUNT(DISTINCT a.id) AS asset_count
+FROM companies c
+LEFT JOIN assets a ON a.company_id = c.id
+GROUP BY c.id
+ORDER BY c.name
+LIMIT $1 OFFSET $2`, limit, offset)
+	} else {
+		pat := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q) + "%"
+		rows, err = s.db.Query(`
+SELECT c.id, c.name, c.nkey, c.logo, c.created_at::text, c.updated_at::text,
+       COUNT(DISTINCT a.id) AS asset_count
+FROM companies c
+LEFT JOIN assets a ON a.company_id = c.id
+WHERE c.name ILIKE $1 ESCAPE '\'
+GROUP BY c.id
+ORDER BY c.name
+LIMIT $2 OFFSET $3`, pat, limit, offset)
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	ids := make([]int64, 0, limit)
+	byID := make(map[int64]*CompanyWithScope, limit)
+	for rows.Next() {
+		cws := &CompanyWithScope{Scope: []ScopeRule{}}
+		if err := rows.Scan(&cws.ID, &cws.Name, &cws.NKey, &cws.Logo,
+			&cws.CreatedAt, &cws.UpdatedAt, &cws.AssetCount); err != nil {
+			return nil, 0, err
+		}
+		out = append(out, cws)
+		ids = append(ids, cws.ID)
+		byID[cws.ID] = cws
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	if len(ids) > 0 {
+		srows, err := s.db.Query(`
+SELECT id, company_id, kind,
+       COALESCE(domain,''), COALESCE(net::text,''), COALESCE(value,''), raw, COALESCE(reason,'')
+FROM company_scope
+WHERE company_id = ANY($1::bigint[])
+ORDER BY company_id, id`, ids)
+		if err != nil {
+			return nil, 0, err
+		}
+		defer srows.Close()
+		for srows.Next() {
+			var r ScopeRule
+			if err := srows.Scan(&r.ID, &r.CompanyID, &r.Kind, &r.Domain, &r.Net, &r.Value, &r.Raw, &r.Reason); err != nil {
+				return nil, 0, err
+			}
+			if cws := byID[r.CompanyID]; cws != nil {
+				cws.Scope = append(cws.Scope, r)
+			}
+		}
+		if err := srows.Err(); err != nil {
+			return nil, 0, err
+		}
+	}
+	return out, total, nil
+}
+
+// ListCompaniesForTask exposes only task-visible ownership and explicitly
+// associated companies. Isolated tasks never receive unrelated company scopes.
+func (s *CompanyStore) ListCompaniesForTask(taskID int64) ([]*CompanyWithScope, error) {
+	if taskID <= 0 {
+		return s.ListCompanies()
+	}
+	var shared bool
+	if err := s.db.QueryRow(`SELECT share_global_assets FROM tasks WHERE id=$1 AND deleted_at IS NULL`, taskID).Scan(&shared); err != nil {
+		return nil, err
+	}
+	if shared {
+		return s.ListCompanies()
+	}
+	rows, err := s.db.Query(`WITH `+directTaskContextCTE+taskAssetVisibilityCTE+`
+ SELECT c.id,c.name,c.nkey,c.logo,c.created_at::text,c.updated_at::text,COUNT(a.id),
+ EXISTS(SELECT 1 FROM task_scope ts JOIN context_tasks ctx ON ctx.task_id=ts.task_id WHERE ts.company_id=c.id AND ts.kind='company')
+ FROM companies c LEFT JOIN assets a ON a.company_id=c.id AND a.id IN (SELECT id FROM visible_assets)
+ WHERE a.id IS NOT NULL OR EXISTS(SELECT 1 FROM task_scope ts JOIN context_tasks ctx ON ctx.task_id=ts.task_id WHERE ts.company_id=c.id AND ts.kind='company')
+ GROUP BY c.id ORDER BY c.name`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*CompanyWithScope{}
+	associated := map[int64]bool{}
+	for rows.Next() {
+		c := &CompanyWithScope{Scope: []ScopeRule{}}
+		var explicit bool
+		if err := rows.Scan(&c.ID, &c.Name, &c.NKey, &c.Logo, &c.CreatedAt, &c.UpdatedAt, &c.AssetCount, &explicit); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+		associated[c.ID] = explicit
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// Only explicit company associations grant access to the company's scope.
+	for _, c := range out {
+		if associated[c.ID] {
+			c.Scope, err = s.GetScope(c.ID)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	return out, nil
+}
+
 // GetScope returns all scope rules for a company.
 func (s *CompanyStore) GetScope(companyID int64) ([]ScopeRule, error) {
 	rows, err := s.db.Query(`
@@ -374,7 +519,7 @@ func (s *CompanyStore) AddScopeInputsChecked(companyID int64, inputs []ScopeInpu
 	if needsAttribution {
 		warning, err := recomputeAttributionTx(tx)
 		if err != nil {
-			return 0, 0, invalid, errors, fmt.Errorf("failed to recompute company attribution: %w", err)
+			return 0, 0, invalid, errors, fmt.Errorf("重新计算企业归属失败: %w", err)
 		}
 		logAttributionWarning(warning)
 	}
@@ -402,12 +547,12 @@ func validateParsedScopeBounds(rules []ParsedScope) error {
 	for i, rule := range rules {
 		if utf8.RuneCountInString(rule.Raw) > MaxCompanyScopeRawRunes {
 			return &CompanyScopeValidationError{Message: fmt.Sprintf(
-				"company scope rule #%d raw value is too long: at most %d characters", i+1, MaxCompanyScopeRawRunes,
+				"企业范围第 %d 条原始值过长: 最多 %d 个字符", i+1, MaxCompanyScopeRawRunes,
 			)}
 		}
 		if utf8.RuneCountInString(rule.Value) > MaxCompanyScopeValueRunes {
 			return &CompanyScopeValidationError{Message: fmt.Sprintf(
-				"company scope rule #%d normalized value is too long: at most %d characters", i+1, MaxCompanyScopeValueRunes,
+				"企业范围第 %d 条规范化值过长: 最多 %d 个字符", i+1, MaxCompanyScopeValueRunes,
 			)}
 		}
 	}
@@ -583,7 +728,7 @@ const malformedIPAssetsSampled = 5
 // per-request response (company deletion, scopesentry sync, agent asset writes).
 func logAttributionWarning(warning string) {
 	if warning != "" {
-		slog.Warn("[assets] " + warning)
+		log.Printf("[assets] %s", warning)
 	}
 }
 
@@ -633,20 +778,14 @@ LIMIT $1`, malformedIPAssetsSampled)
 	if total == 0 {
 		return "", nil
 	}
-	return malformedIPAssetWarningText(total, samples), nil
-}
-
-// malformedIPAssetWarningText words the warning for total offending assets, of
-// which only samples are named; the ones left out are counted in the suffix.
-func malformedIPAssetWarningText(total int, samples []string) string {
 	warning := fmt.Sprintf(
-		"%d assets have an ip field that is not a valid IP; skipped for IP/CIDR scope matching (these assets will not be attributed to a company by subnet rules): %s",
-		total, strings.Join(samples, ", "),
+		"%d 条资产的 ip 字段不是合法 IP，已跳过 IP/CIDR 范围匹配（这些资产不会被网段规则归属到企业）：%s",
+		total, strings.Join(samples, "、"),
 	)
 	if total > len(samples) {
-		warning += fmt.Sprintf(" and %d more", total-len(samples))
+		warning += fmt.Sprintf(" 等 %d 条", total)
 	}
-	return warning
+	return warning, nil
 }
 
 // UpdateScope replaces all scope rules for a company and reattributes.
@@ -678,7 +817,7 @@ func (s *CompanyStore) UpdateScopeInputsChecked(companyID int64, inputs []ScopeI
 	rules, invalid, errs := parseScopeInputs(inputs)
 	if invalid > 0 {
 		return 0, invalid, errs, &CompanyScopeValidationError{Message: fmt.Sprintf(
-			"company scope contains %d invalid rules; the existing scope was not overwritten", invalid,
+			"企业范围包含 %d 条无效规则，未覆盖原有范围", invalid,
 		)}
 	}
 	if err := validateParsedScopeBounds(rules); err != nil {
@@ -706,7 +845,7 @@ func (s *CompanyStore) UpdateScopeInputsChecked(companyID int64, inputs []ScopeI
 	// detach scope-derived assets or expose a lower-precedence company match.
 	warning, err := recomputeAttributionTx(tx)
 	if err != nil {
-		return 0, invalid, errs, fmt.Errorf("failed to recompute company attribution: %w", err)
+		return 0, invalid, errs, fmt.Errorf("重新计算企业归属失败: %w", err)
 	}
 	logAttributionWarning(warning)
 	if err := tx.Commit(); err != nil {

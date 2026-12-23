@@ -10,13 +10,15 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { intlLocale, t } from "@/i18n";
+import { notificationError } from "@/i18n/notify-runtime";
+import { useLiveTranslation } from "@/i18n/use-live-translation";
 import { api } from "@/lib/api";
 import { statusMeta, toneClasses } from "@/lib/status";
 import type { NotificationChannel, NotificationDelivery } from "@/lib/types";
 
-// DeliveryList is the delivery records table: filterable by channel and state, with manual retry for failed items.
+// DeliveryList 是投递记录表：可按渠道与状态筛选，失败项可手动重发。
 export function DeliveryList({ channels }: { channels: NotificationChannel[] }) {
+  const { t: translate, liveT, i18n } = useLiveTranslation();
   const [rows, setRows] = React.useState<NotificationDelivery[]>([]);
   const [total, setTotal] = React.useState(0);
   const [page, setPage] = React.useState(1);
@@ -33,9 +35,9 @@ export function DeliveryList({ channels }: { channels: NotificationChannel[] }) 
         setRows(r.deliveries);
         setTotal(r.total);
       })
-      .catch((e) => toast.error(t("Failed to load delivery records: {error}", { error: (e as Error).message })))
+      .catch((e) => toast.error(liveT("notify.loadDeliveriesFailed", { message: notificationError(e, liveT) })))
       .finally(() => setLoading(false));
-  }, [channelID, state, page]);
+  }, [channelID, state, page, liveT]);
   React.useEffect(() => {
     load();
   }, [load]);
@@ -43,10 +45,10 @@ export function DeliveryList({ channels }: { channels: NotificationChannel[] }) 
   async function retry(id: number) {
     try {
       await api.notifyRetryDelivery(id);
-      toast.success(t("Re-queued"));
+      toast.success(translate("notify.requeued"));
       load();
     } catch (e) {
-      toast.error(t("Retry failed: {error}", { error: (e as Error).message }));
+      toast.error(translate("notify.retryFailed", { message: notificationError(e, translate) }));
     }
   }
 
@@ -63,10 +65,10 @@ export function DeliveryList({ channels }: { channels: NotificationChannel[] }) 
           }}
         >
           <SelectTrigger size="sm" className="w-44">
-            <SelectValue placeholder={t("All channels")} />
+            <SelectValue placeholder={translate("notify.allChannels")} />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="all">{t("All channels")}</SelectItem>
+            <SelectItem value="all">{translate("notify.allChannels")}</SelectItem>
             {channels.map((c) => (
               <SelectItem key={c.id} value={String(c.id)}>
                 {c.name}
@@ -82,33 +84,33 @@ export function DeliveryList({ channels }: { channels: NotificationChannel[] }) 
           }}
         >
           <SelectTrigger size="sm" className="w-32">
-            <SelectValue placeholder={t("All statuses")} />
+            <SelectValue placeholder={translate("notify.allStates")} />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="all">{t("All statuses")}</SelectItem>
+            <SelectItem value="all">{translate("notify.allStates")}</SelectItem>
             {["pending", "sending", "sent", "failed", "skipped"].map((s) => (
               <SelectItem key={s} value={s}>
-                {statusMeta("delivery", s).label}
+                {statusMeta("delivery", s, translate).label}
               </SelectItem>
             ))}
           </SelectContent>
         </Select>
         <Button size="sm" variant="outline" onClick={load} disabled={loading}>
-          <RefreshCwIcon className={loading ? "animate-spin" : ""} /> {t("Refresh")}
+          <RefreshCwIcon className={loading ? "animate-spin" : ""} /> {translate("notify.refresh")}
         </Button>
-        <span className="text-muted-foreground ml-auto text-xs">{t("{count} in total", { count: total })}</span>
+        <span className="text-muted-foreground ml-auto text-xs">{translate("notify.total", { count: total })}</span>
       </div>
 
       <Card className="py-0">
         <Table>
           <TableHeader>
             <TableRow>
-              <TableHead className="w-40">{t("Time")}</TableHead>
-              <TableHead>{t("Vulnerability")}</TableHead>
-              <TableHead className="w-40">{t("Channel")}</TableHead>
-              <TableHead className="w-24">{t("Status")}</TableHead>
-              <TableHead className="w-16">{t("Attempts")}</TableHead>
-              <TableHead>{t("Error")}</TableHead>
+              <TableHead className="w-40">{translate("notify.time")}</TableHead>
+              <TableHead>{translate("notify.finding")}</TableHead>
+              <TableHead className="w-40">{translate("notify.channels")}</TableHead>
+              <TableHead className="w-24">{translate("notify.status")}</TableHead>
+              <TableHead className="w-16">{translate("notify.attempts")}</TableHead>
+              <TableHead>{translate("notify.error")}</TableHead>
               <TableHead className="w-20" />
             </TableRow>
           </TableHeader>
@@ -116,41 +118,46 @@ export function DeliveryList({ channels }: { channels: NotificationChannel[] }) 
             {rows.length === 0 ? (
               <TableRow>
                 <TableCell colSpan={7} className="text-muted-foreground py-8 text-center">
-                  {loading ? t("Loading…") : t("No delivery records")}
+                  {loading ? translate("notify.loading") : translate("notify.emptyDeliveries")}
                 </TableCell>
               </TableRow>
             ) : (
               rows.map((d) => (
                 <TableRow key={d.id}>
                   <TableCell className="text-muted-foreground text-xs whitespace-nowrap">
-                    {formatTime(d.created_at)}
+                    {formatTime(d.created_at, i18n.resolvedLanguage ?? "zh-CN")}
                   </TableCell>
                   <TableCell>
                     <div className="flex items-center gap-2">
-                      <Badge variant="outline" className={toneClasses[statusMeta("severity", d.severity).tone]}>
-                        {statusMeta("severity", d.severity).label}
+                      <Badge
+                        variant="outline"
+                        className={toneClasses[statusMeta("severity", d.severity, translate).tone]}
+                      >
+                        {statusMeta("severity", d.severity, translate).label}
                       </Badge>
-                      <span className="truncate text-sm">{d.title || t("(untitled)")}</span>
+                      <span className="truncate text-sm">{d.title || translate("notify.untitled")}</span>
                       {d.event_kind === "finding_status_changed" && (
                         <Badge variant="outline" className="shrink-0">
-                          {t("Status change")}
+                          {translate("notify.statusChanged")}
                         </Badge>
                       )}
                     </div>
                   </TableCell>
                   <TableCell className="text-sm">{d.channel_name}</TableCell>
                   <TableCell>
-                    <Badge variant="outline" className={toneClasses[statusMeta("delivery", d.state).tone]}>
-                      {statusMeta("delivery", d.state).label}
+                    <Badge variant="outline" className={toneClasses[statusMeta("delivery", d.state, translate).tone]}>
+                      {statusMeta("delivery", d.state, translate).label}
                     </Badge>
                   </TableCell>
                   <TableCell className="text-muted-foreground text-sm">{d.attempts}</TableCell>
-                  <TableCell className="text-muted-foreground max-w-md text-xs break-all">{d.last_error}</TableCell>
+                  <TableCell className="text-muted-foreground max-w-md text-xs break-all">
+                    {d.last_error ? notificationError(d.last_error, translate) : ""}
+                  </TableCell>
                   <TableCell>
-                    {/* Only failed/skipped items get a retry button: re-sending a delivered one would duplicate the push. */}
+                    {/* 只有失败/跳过的才给重发入口：已送达的重发会造成重复推送。 */}
                     {(d.state === "failed" || d.state === "skipped") && (
                       <Button size="sm" variant="outline" onClick={() => retry(d.id)}>
-                        <RotateCcwIcon /> {t("Retry")}
+                        <RotateCcwIcon /> {translate("notify.retry")}
                       </Button>
                     )}
                   </TableCell>
@@ -164,13 +171,13 @@ export function DeliveryList({ channels }: { channels: NotificationChannel[] }) 
       {maxPage > 1 && (
         <div className="flex items-center justify-end gap-2">
           <Button size="sm" variant="outline" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>
-            {t("Previous")}
+            {translate("notify.previous")}
           </Button>
           <span className="text-muted-foreground text-sm">
             {page} / {maxPage}
           </span>
           <Button size="sm" variant="outline" disabled={page >= maxPage} onClick={() => setPage((p) => p + 1)}>
-            {t("Next")}
+            {translate("notify.next")}
           </Button>
         </div>
       )}
@@ -178,8 +185,8 @@ export function DeliveryList({ channels }: { channels: NotificationChannel[] }) 
   );
 }
 
-function formatTime(iso: string): string {
+function formatTime(iso: string, locale: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString(intlLocale, { hour12: false });
+  return d.toLocaleString(locale, { hour12: false });
 }

@@ -7,9 +7,8 @@ import (
 	"github.com/Autumn-27/artex/db"
 )
 
-// CRUD for task-level asset intercept/allow rules. Rules belong to a task_id
-// and only apply to that task: action=block intercepts (testing forbidden),
-// action=allow allows (whitelist). Enforcement lives in db.EvaluateAssetGate.
+// 任务级资产拦截/允许规则的 CRUD。规则按 task_id 归属，仅对该任务生效：
+// action=block 拦截(禁止测试)，action=allow 允许(白名单)。执行判定见 db.EvaluateAssetGate。
 
 type taskInterceptRuleReq struct {
 	Enabled bool   `json:"enabled"`
@@ -19,25 +18,23 @@ type taskInterceptRuleReq struct {
 	Note    string `json:"note"`
 }
 
-// validateTaskInterceptRuleReq normalizes and validates; it reuses the global
-// rule's kind/pattern validators.
+// validateTaskInterceptRuleReq 归一并校验；复用全局规则的 kind/pattern 校验器。
 func validateTaskInterceptRuleReq(req *taskInterceptRuleReq) error {
 	if req.Action == "" {
 		req.Action = "block"
 	}
 	if req.Action != "block" && req.Action != "allow" {
-		return fmt.Errorf("action must be block or allow")
+		return fmt.Errorf("action 必须是 block 或 allow")
 	}
 	v := assetInterceptRuleReq{Enabled: req.Enabled, Kind: req.Kind, Pattern: req.Pattern, Note: req.Note}
 	if err := validateAssetInterceptRuleReq(&v); err != nil {
 		return err
 	}
-	req.Pattern = v.Pattern // already trimmed
+	req.Pattern = v.Pattern // 已 trim
 	return nil
 }
 
-// buildTaskInterceptRules validates the task-level rules entered at task
-// creation and converts them to the db input shape.
+// buildTaskInterceptRules 校验创建任务时录入的任务级规则并转换为 db 输入形态。
 func buildTaskInterceptRules(reqs []taskInterceptRuleReq) ([]db.TaskInterceptRuleInput, error) {
 	if len(reqs) == 0 {
 		return nil, nil
@@ -91,7 +88,7 @@ func (s *Server) taskInterceptCreateRule(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var req taskInterceptRuleReq
-	if err := decode(w, r, &req); err != nil {
+	if err := decode(r, &req); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
@@ -104,6 +101,7 @@ func (s *Server) taskInterceptCreateRule(w http.ResponseWriter, r *http.Request)
 		writeErr(w, 500, err.Error())
 		return
 	}
+	taskEgressRulesCache.Delete(taskID)
 	writeJSON(w, 200, rule)
 }
 
@@ -123,7 +121,7 @@ func (s *Server) taskInterceptUpdateRule(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var req taskInterceptRuleReq
-	if err := decode(w, r, &req); err != nil {
+	if err := decode(r, &req); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
@@ -136,6 +134,7 @@ func (s *Server) taskInterceptUpdateRule(w http.ResponseWriter, r *http.Request)
 		writeErr(w, 500, err.Error())
 		return
 	}
+	taskEgressRulesCache.Delete(taskID)
 	writeJSON(w, 200, rule)
 }
 
@@ -159,6 +158,7 @@ func (s *Server) taskInterceptDeleteRule(w http.ResponseWriter, r *http.Request)
 		writeErr(w, 500, err.Error())
 		return
 	}
+	taskEgressRulesCache.Delete(taskID)
 	writeJSON(w, 200, map[string]any{"deleted": deleted})
 }
 
@@ -180,7 +180,7 @@ func (s *Server) taskInterceptToggleRule(w http.ResponseWriter, r *http.Request)
 	var req struct {
 		Enabled bool `json:"enabled"`
 	}
-	if err := decode(w, r, &req); err != nil {
+	if err := decode(r, &req); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
@@ -188,5 +188,6 @@ func (s *Server) taskInterceptToggleRule(w http.ResponseWriter, r *http.Request)
 		writeErr(w, 500, err.Error())
 		return
 	}
+	taskEgressRulesCache.Delete(taskID)
 	writeJSON(w, 200, map[string]any{"ok": true, "enabled": req.Enabled})
 }

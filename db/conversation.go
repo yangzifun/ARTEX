@@ -2,6 +2,8 @@ package db
 
 import (
 	"database/sql"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -50,35 +52,40 @@ GROUP BY c.id`)
 // Conversation is one ChatGPT-style chat thread bound to an agent key. It lives
 // independent of the pentest exploration graph — see schema.sql §I.
 type Conversation struct {
-	ID           int64      `json:"id"`
-	AgentKey     string     `json:"agent_key"`
-	Title        string     `json:"title"`
-	LLMProfileID *int64     `json:"llm_profile_id,omitempty"`
-	Pinned       bool       `json:"pinned"`
-	PinnedAt     *time.Time `json:"pinned_at,omitempty"`
-	CreatedAt    time.Time  `json:"created_at"`
-	UpdatedAt    time.Time  `json:"updated_at"`
-	// TargetGate is the per-conversation opt-in of the approval gate for asset
-	// targets (a chat has no task). false (default) = no gate.
-	TargetGate bool `json:"target_gate"`
+	ID             int64      `json:"id"`
+	AgentKey       string     `json:"agent_key"`
+	Title          string     `json:"title"`
+	LLMProfileID   *int64     `json:"llm_profile_id,omitempty"`
+	Pinned         bool       `json:"pinned"`
+	PinnedAt       *time.Time `json:"pinned_at,omitempty"`
+	SandboxScope   string     `json:"sandbox_scope"`
+	SandboxOwnerID string     `json:"sandbox_owner_id"`
+	TaskID         int64      `json:"task_id"`
+	CreatedAt      time.Time  `json:"created_at"`
+	UpdatedAt      time.Time  `json:"updated_at"`
 }
 
 // ConversationPatch updates only the fields whose pointers are non-nil.
 type ConversationPatch struct {
-	Title      *string
-	Pinned     *bool
-	TargetGate *bool
+	Title  *string
+	Pinned *bool
 }
 
-const convCols = `id, agent_key, title, llm_profile_id, pinned_at, created_at, updated_at, target_gate`
+const convCols = `id, agent_key, title, llm_profile_id, pinned_at, created_at, updated_at, sandbox_scope, sandbox_owner_id, task_id`
 
 func scanConv(row interface{ Scan(...any) error }) (Conversation, error) {
 	var c Conversation
 	var pinnedAt sql.NullTime
-	err := row.Scan(&c.ID, &c.AgentKey, &c.Title, &c.LLMProfileID, &pinnedAt, &c.CreatedAt, &c.UpdatedAt, &c.TargetGate)
+	// task_id is NULL for chat threads and for any conversation created before the
+	// column existed.
+	var taskID sql.NullInt64
+	err := row.Scan(&c.ID, &c.AgentKey, &c.Title, &c.LLMProfileID, &pinnedAt, &c.CreatedAt, &c.UpdatedAt, &c.SandboxScope, &c.SandboxOwnerID, &taskID)
 	if pinnedAt.Valid {
 		c.Pinned = true
 		c.PinnedAt = &pinnedAt.Time
+	}
+	if taskID.Valid {
+		c.TaskID = taskID.Int64
 	}
 	return c, err
 }
@@ -86,12 +93,6 @@ func scanConv(row interface{ Scan(...any) error }) (Conversation, error) {
 // CreateConversation opens a new chat thread for agentKey with an initial title.
 // llmProfileID may be nil to use the globally active profile.
 func (d *DB) CreateConversation(agentKey, title string, llmProfileID *int64) (*Conversation, error) {
-	return d.CreateConversationGated(agentKey, title, llmProfileID, false)
-}
-
-// CreateConversationGated is CreateConversation with the target-gate opt-in set
-// at creation.
-func (d *DB) CreateConversationGated(agentKey, title string, llmProfileID *int64, targetGate bool) (*Conversation, error) {
 	tx, err := d.Begin()
 	if err != nil {
 		return nil, err
@@ -102,8 +103,8 @@ func (d *DB) CreateConversationGated(agentKey, title string, llmProfileID *int64
 	// by this transaction before it takes a profile lock, matching DeleteProfile's
 	// child-row -> profile-row protocol.
 	c, err := scanConv(tx.QueryRow(`
-INSERT INTO conversations(agent_key, title, llm_profile_id, target_gate) VALUES ($1, $2, NULL, $3)
-RETURNING `+convCols, agentKey, title, targetGate))
+INSERT INTO conversations(agent_key, title, llm_profile_id) VALUES ($1, $2, NULL)
+RETURNING `+convCols, agentKey, title))
 	if err != nil {
 		return nil, err
 	}
@@ -167,6 +168,66 @@ ORDER BY (pinned_at IS NOT NULL) DESC, pinned_at DESC NULLS LAST, updated_at DES
 	return out, rows.Err()
 }
 
+// ListConversationsPage returns a paginated slice of conversations and the total
+// matching count, ordered identically to ListConversations (pinned first, then
+// most recently updated).
+func (d *DB) ListConversationsPage(query, agentKey string, limit, offset int) ([]*Conversation, int, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	q := strings.TrimSpace(query)
+	agent := strings.TrimSpace(agentKey)
+	var conds []string
+	var args []any
+	if agent != "" {
+		args = append(args, agent)
+		conds = append(conds, "agent_key = $"+strconv.Itoa(len(args)))
+	}
+	if q != "" {
+		pat := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q) + "%"
+		args = append(args, pat, q)
+		pIdx := strconv.Itoa(len(args) - 1)
+		qIdx := strconv.Itoa(len(args))
+		conds = append(conds, "(title ILIKE $"+pIdx+` ESCAPE '\' OR agent_key ILIKE $`+pIdx+` ESCAPE '\' OR id::text = $`+qIdx+")")
+	}
+	where := ""
+	if len(conds) > 0 {
+		where = " WHERE " + strings.Join(conds, " AND ")
+	}
+	var total int
+	if err := d.QueryRow(`SELECT COUNT(*) FROM conversations`+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	out := []*Conversation{}
+	if offset >= total {
+		return out, total, nil
+	}
+	pageArgs := append(append([]any(nil), args...), limit, offset)
+	limitIdx := strconv.Itoa(len(args) + 1)
+	offsetIdx := strconv.Itoa(len(args) + 2)
+	rows, err := d.Query(`SELECT `+convCols+` FROM conversations`+where+`
+ORDER BY (pinned_at IS NOT NULL) DESC, pinned_at DESC NULLS LAST, updated_at DESC, id DESC
+LIMIT $`+limitIdx+` OFFSET $`+offsetIdx, pageArgs...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		c, err := scanConv(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		out = append(out, &c)
+	}
+	return out, total, rows.Err()
+}
+
 // GetConversation returns one thread (nil, nil if absent).
 func (d *DB) GetConversation(id int64) (*Conversation, error) {
 	c, err := scanConv(d.QueryRow(`SELECT `+convCols+` FROM conversations WHERE id=$1`, id))
@@ -179,7 +240,7 @@ func (d *DB) GetConversation(id int64) (*Conversation, error) {
 	return &c, nil
 }
 
-// UpdateConversation applies a partial title/pin/target-gate mutation and returns the updated
+// UpdateConversation applies a partial title/pin mutation and returns the updated
 // row. Pinning an already-pinned conversation preserves its original pin order.
 func (d *DB) UpdateConversation(id int64, patch ConversationPatch) (*Conversation, error) {
 	c, err := scanConv(d.QueryRow(`UPDATE conversations SET
@@ -188,10 +249,9 @@ func (d *DB) UpdateConversation(id int64, patch ConversationPatch) (*Conversatio
 		WHEN $4::boolean IS NULL THEN pinned_at
 		WHEN $4::boolean THEN COALESCE(pinned_at, now())
 		ELSE NULL
-	END,
-	target_gate = CASE WHEN $5::boolean THEN $6 ELSE target_gate END
+	END
 WHERE id=$1
-RETURNING `+convCols, id, patch.Title != nil, patch.Title, patch.Pinned, patch.TargetGate != nil, patch.TargetGate))
+RETURNING `+convCols, id, patch.Title != nil, patch.Title, patch.Pinned))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -208,43 +268,74 @@ func (d *DB) RenameConversation(id int64, title string) error {
 	return err
 }
 
+// RenameConversationIfTitle updates a thread only while its title is still an
+// initial placeholder or preview. This keeps asynchronous auto-title writes
+// from overwriting a concurrent manual rename.
+func (d *DB) RenameConversationIfTitle(id int64, title, initial string) error {
+	_, err := d.Exec(`UPDATE conversations SET title=$2
+WHERE id=$1 AND title IN ('', '新对话', $3)`, id, title, initial)
+	return err
+}
+
+// SetConversationSandbox records which sandbox container this conversation's
+// commands actually run in. scope is "task" or "session".
+func (d *DB) SetConversationSandbox(id int64, scope, ownerID string) error {
+	_, err := d.Exec(`UPDATE conversations SET sandbox_scope=$2, sandbox_owner_id=$3 WHERE id=$1`, id, scope, ownerID)
+	return err
+}
+
+// ReportTaskSandboxFallbacks maps a conversation to the single task that owns
+// every finding whose report was written in that conversation. Conversations
+// with no such finding, a null task, or more than one task are omitted.
+func (d *DB) ReportTaskSandboxFallbacks(convIDs []int64) (map[int64]int64, error) {
+	out := map[int64]int64{}
+	if len(convIDs) == 0 {
+		return out, nil
+	}
+	rows, err := d.Query(`
+SELECT report_conversation_id,
+       COUNT(DISTINCT task_id) FILTER (WHERE task_id IS NOT NULL),
+       COUNT(*) FILTER (WHERE task_id IS NULL),
+       MIN(task_id) FILTER (WHERE task_id IS NOT NULL)
+FROM findings
+WHERE report_conversation_id = ANY($1::bigint[])
+GROUP BY report_conversation_id`, convIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var convID, distinctTasks, nullTasks int64
+		var taskID sql.NullInt64
+		if err := rows.Scan(&convID, &distinctTasks, &nullTasks, &taskID); err != nil {
+			return nil, err
+		}
+		if distinctTasks == 1 && nullTasks == 0 && taskID.Valid && taskID.Int64 > 0 {
+			out[convID] = taskID.Int64
+		}
+	}
+	return out, rows.Err()
+}
+
 // TouchConversation bumps updated_at so the thread floats to the top of the list.
 func (d *DB) TouchConversation(id int64) error {
 	_, err := d.Exec(`UPDATE conversations SET updated_at=now() WHERE id=$1`, id)
 	return err
 }
 
-// DeleteConversation removes a thread; its activities cascade via FK. Its
-// target pins are not rows of the thread: they are revoked in the same
-// transaction and stay as history.
+// DeleteConversation removes a thread; its activities cascade via FK.
 func (d *DB) DeleteConversation(id int64) error {
-	tx, err := d.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := revokeConversationPins(tx, []int64{id}); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`DELETE FROM conversations WHERE id=$1`, id); err != nil {
-		return err
-	}
-	return tx.Commit()
+	_, err := d.Exec(`DELETE FROM conversations WHERE id=$1`, id)
+	return err
 }
 
 // DeleteConversations removes existing threads in one statement and returns the
-// ids that were actually present. Child activities and trigger runs cascade. The
-// target pins of the removed threads are revoked in the same transaction.
+// ids that were actually present. Child activities and trigger runs cascade.
 func (d *DB) DeleteConversations(ids []int64) ([]int64, error) {
 	if len(ids) == 0 {
 		return []int64{}, nil
 	}
-	tx, err := d.Begin()
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	rows, err := tx.Query(`DELETE FROM conversations WHERE id=ANY($1::bigint[]) RETURNING id`, ids)
+	rows, err := d.Query(`DELETE FROM conversations WHERE id=ANY($1::bigint[]) RETURNING id`, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -257,14 +348,7 @@ func (d *DB) DeleteConversations(ids []int64) ([]int64, error) {
 		}
 		deleted = append(deleted, id)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	rows.Close()
-	if err := revokeConversationPins(tx, deleted); err != nil {
-		return nil, err
-	}
-	return deleted, tx.Commit()
+	return deleted, rows.Err()
 }
 
 // AppendConvActivity records one step of a conversation (human message or an agent
@@ -360,4 +444,30 @@ func (d *DB) ConvActivityDetail(convID, id int64) (string, error) {
 		return "", nil
 	}
 	return s.String, err
+}
+
+// SetConversationTask records which task a triggered conversation belongs to, so
+// the panel can list the supervisor, verifier and reporter runs of one task
+// instead of showing them only in the global chat list.
+func (d *DB) SetConversationTask(id, taskID int64) error {
+	_, err := d.Exec(`UPDATE conversations SET task_id=$2 WHERE id=$1`, id, taskID)
+	return err
+}
+
+// ListConversationsByTask returns the conversations bound to one task, newest first.
+func (d *DB) ListConversationsByTask(taskID int64) ([]*Conversation, error) {
+	rows, err := d.Query(`SELECT `+convCols+` FROM conversations WHERE task_id=$1 ORDER BY id DESC`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*Conversation{}
+	for rows.Next() {
+		c, err := scanConv(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, &c)
+	}
+	return out, rows.Err()
 }

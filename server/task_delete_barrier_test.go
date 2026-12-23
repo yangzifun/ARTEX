@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
 )
 
 func TestEngineDeleteBarrierRejectsNewTaskOperations(t *testing.T) {
@@ -121,7 +120,7 @@ func TestTaskLifecycleRechecksDeleteBarrierAfterConcLock(t *testing.T) {
 		t.Fatal("install delete barrier")
 	}
 	s.concMu.Unlock()
-	if err := <-pauseDone; err == nil || !strings.Contains(err.Error(), "being deleted") {
+	if err := <-pauseDone; err == nil || !strings.Contains(err.Error(), "正在删除") {
 		t.Fatalf("pause passed a delete barrier installed while waiting for concMu: %v", err)
 	}
 	s.engine.AbortDelete(task.ID, false)
@@ -148,7 +147,7 @@ func TestTaskLifecycleRechecksDeleteBarrierAfterConcLock(t *testing.T) {
 func TestAbortTaskDeleteUsesPersistedPauseAndQueueState(t *testing.T) {
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {
-		db.SkipPGUnavailable(t, err)
+		t.Skipf("postgres unavailable (%v) - skipping", err)
 	}
 	defer m.Close()
 	task, err := m.CreateTask("delete abort state", "restore persisted barrier", nil, 0, 0)
@@ -196,7 +195,7 @@ func TestStopTaskCancelsRuntimeAndClearsLifecycleState(t *testing.T) {
 	e.deleteMu.RUnlock()
 
 	done := make(chan struct{})
-	runTaskRoutine(rt, func(ctx context.Context) {
+	e.runTaskRoutine(taskID, rt, func(ctx context.Context) {
 		<-ctx.Done()
 		close(done)
 	})

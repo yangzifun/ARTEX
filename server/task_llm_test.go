@@ -5,9 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"iter"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -117,8 +121,10 @@ func TestIsQuotaExhaustedError(t *testing.T) {
 		`billing_hard_limit_reached`,
 		`billing_not_active`,
 		`HTTP status 402 Payment Required`,
-		`insufficient balance, please top up`,
+		`账户余额不足，请充值`,
 		`credit balance is too low`,
+		`openai: status 429: {"type":"error","error":{"type":"GoUsageLimitError","message":"OpenCode Go usage limit reached (5-hour, resets in 2h 9m)."}}`,
+		`openai: status 402: {"error":{"code":"usage_limit_reached"}}`,
 	}
 	for _, message := range positive {
 		if !isQuotaExhaustedError(errors.New(message)) {
@@ -131,6 +137,8 @@ func TestIsQuotaExhaustedError(t *testing.T) {
 		`RESOURCE_EXHAUSTED: rate limit exceeded`,
 		`HTTP status 429: quota exceeded for quota metric GenerateRequestsPerMinutePerProjectPerBaseModel`,
 		`RESOURCE_EXHAUSTED: TPM quota exceeded`,
+		`HTTP status 429: rate_limit_error: usage limit reached`,
+		`HTTP status 429: too many requests: usage limit exceeded`,
 		`HTTP status 401: invalid api key`,
 		`HTTP status 401: insufficient_quota`,
 		`HTTP status 403: forbidden`,
@@ -184,18 +192,6 @@ func TestApplyTaskArchiveBlocker(t *testing.T) {
 	if !strings.Contains(string(raw), `"archive_blocked_by_task_id":"11"`) {
 		t.Fatalf("archive blocker missing from payload: %s", raw)
 	}
-
-	byID := taskDTO(&Task{ID: "7"}, "paused")
-	applyTaskArchiveBlockerID(&byID, 12)
-	if byID.ArchiveBlockedBy != "12" {
-		t.Fatalf("archive blocker by id=%q, want 12", byID.ArchiveBlockedBy)
-	}
-	none := taskDTO(&Task{ID: "7"}, "paused")
-	applyTaskArchiveBlockerID(&none, 0)
-	if none.ArchiveBlockedBy != "" {
-		t.Fatalf("no blocker set %q", none.ArchiveBlockedBy)
-	}
-	applyTaskArchiveBlockerID(nil, 12) // must not panic
 }
 
 func TestTaskLLMStateSnapshotIsConcurrentAndDetached(t *testing.T) {
@@ -258,7 +254,7 @@ func TestTaskLLMStreamRetriesPreStreamQuotaOnNextProfile(t *testing.T) {
 	active := int64(11)
 	transitions := 0
 	hooks := taskLLMStreamHooks{
-		current: func(ctx context.Context) (taskLLMSelection, error) {
+		current: func() (taskLLMSelection, error) {
 			if active == 11 {
 				return taskLLMSelection{profileID: 11, provider: first}, nil
 			}
@@ -287,6 +283,73 @@ func TestTaskLLMStreamRetriesPreStreamQuotaOnNextProfile(t *testing.T) {
 	}
 }
 
+func TestTaskLLMCompleteFailsOverOnOpenCodeGoUsageLimit(t *testing.T) {
+	t.Parallel()
+	var firstCalls, secondCalls atomic.Int32
+	firstServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		firstCalls.Add(1)
+		w.Header().Set("content-type", "application/json")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = io.WriteString(w, `{"type":"error","error":{"type":"GoUsageLimitError","message":"OpenCode Go usage limit reached (5-hour, resets in 2h 9m). To keep going now, turn on Extra Usage or upgrade to Go Plus at https://opencode.ai/console/wrk_01KZNXXXXXXXXXXXXXXXDJFJH/go."},"metadata":{"workspace":"wrk_01KZNXXXXXXXXXXXXXXXXTEDJFJH","limitName":"5 hour"}}`)
+	}))
+	defer firstServer.Close()
+
+	secondServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		secondCalls.Add(1)
+		w.Header().Set("content-type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"id":"chatcmpl-1","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"fallback-ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`)
+	}))
+	defer secondServer.Close()
+
+	firstProv, err := agent.ConfigFrom("openai", "test-model", firstServer.URL, "key-1", "").NewProvider()
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondProv, err := agent.ConfigFrom("openai", "test-model", secondServer.URL, "key-2", "").NewProvider()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	active := int64(11)
+	transitions := 0
+	var exhaustCause error
+	hooks := taskLLMStreamHooks{
+		current: func() (taskLLMSelection, error) {
+			if active == 11 {
+				return taskLLMSelection{profileID: 11, provider: firstProv}, nil
+			}
+			return taskLLMSelection{profileID: 22, provider: secondProv}, nil
+		},
+		exhaust: func(selection taskLLMSelection, cause error) (db.TaskLLMTransition, error) {
+			if selection.profileID != 11 {
+				t.Fatalf("unexpected exhausted profile %d", selection.profileID)
+			}
+			exhaustCause = cause
+			active = 22
+			next := active
+			return db.TaskLLMTransition{PreviousProfileID: 11, NextProfileID: &next, Advanced: true}, nil
+		},
+		transition: func(taskLLMSelection, db.TaskLLMTransition, error) { transitions++ },
+	}
+
+	msg, _, _, err := completeTaskLLM(context.Background(), "9", llm.CompletionRequest{
+		Messages: []llm.Message{llm.UserText("ping")},
+	}, hooks)
+	if err != nil {
+		t.Fatalf("expected failover to succeed, got %v", err)
+	}
+	if got := msg.Text(); got != "fallback-ok" {
+		t.Fatalf("reply=%q, want fallback-ok", got)
+	}
+	if firstCalls.Load() != 1 || secondCalls.Load() != 1 || transitions != 1 {
+		t.Fatalf("calls first=%d second=%d transitions=%d, want 1/1/1", firstCalls.Load(), secondCalls.Load(), transitions)
+	}
+	if exhaustCause == nil || !strings.Contains(exhaustCause.Error(), "status 402") {
+		t.Fatalf("exhaustCause=%v, want normalized status 402", exhaustCause)
+	}
+}
+
 func TestTaskLLMStreamRetriesAfterNonContentStartEvent(t *testing.T) {
 	t.Parallel()
 	quota := errors.New("anthropic: status 402: insufficient credit balance")
@@ -300,7 +363,7 @@ func TestTaskLLMStreamRetriesAfterNonContentStartEvent(t *testing.T) {
 	}}
 	active := int64(11)
 	hooks := taskLLMStreamHooks{
-		current: func(ctx context.Context) (taskLLMSelection, error) {
+		current: func() (taskLLMSelection, error) {
 			if active == 11 {
 				return taskLLMSelection{profileID: 11, provider: first}, nil
 			}
@@ -331,7 +394,7 @@ func TestTaskLLMStreamRetriesStalePreStreamFailureAgainstReplacementChain(t *tes
 	second := &scriptedLLMProvider{events: []llm.StreamEvent{{Type: llm.SETextDelta, Text: "replacement"}}}
 	current := first
 	hooks := taskLLMStreamHooks{
-		current: func(ctx context.Context) (taskLLMSelection, error) {
+		current: func() (taskLLMSelection, error) {
 			profileID := int64(11)
 			if current == second {
 				profileID = 22
@@ -362,11 +425,10 @@ func TestTaskLLMStreamDoesNotSwitchForOrdinaryErrors(t *testing.T) {
 	}
 	for _, message := range tests {
 		t.Run(message, func(t *testing.T) {
-			resetLLMFailStreaksForTest() // package-global streaks must not leak across subtests
 			provider := &scriptedLLMProvider{err: errors.New(message)}
 			exhausted := 0
 			hooks := taskLLMStreamHooks{
-				current: func(ctx context.Context) (taskLLMSelection, error) {
+				current: func() (taskLLMSelection, error) {
 					return taskLLMSelection{profileID: 11, provider: provider}, nil
 				},
 				exhaust: func(taskLLMSelection, error) (db.TaskLLMTransition, error) {
@@ -395,7 +457,7 @@ func TestTaskLLMStreamAdvancesAfterMidStreamQuotaWithoutReplay(t *testing.T) {
 	second := &scriptedLLMProvider{events: []llm.StreamEvent{{Type: llm.SETextDelta, Text: "next-call"}}}
 	active := int64(11)
 	hooks := taskLLMStreamHooks{
-		current: func(ctx context.Context) (taskLLMSelection, error) {
+		current: func() (taskLLMSelection, error) {
 			if active == 11 {
 				return taskLLMSelection{profileID: 11, provider: first}, nil
 			}
@@ -431,7 +493,7 @@ func TestTaskLLMStreamMarkFailureAfterToolStartSkipsWorkerReplay(t *testing.T) {
 		err:    quota,
 	}
 	hooks := taskLLMStreamHooks{
-		current: func(ctx context.Context) (taskLLMSelection, error) {
+		current: func() (taskLLMSelection, error) {
 			return taskLLMSelection{profileID: 11, provider: provider}, nil
 		},
 		exhaust: func(taskLLMSelection, error) (db.TaskLLMTransition, error) {
@@ -480,7 +542,7 @@ func TestTaskLLMStreamRetriesTransientPreCommitOnSameProvider(t *testing.T) {
 	}
 	exhausted := 0
 	hooks := taskLLMStreamHooks{
-		current: func(ctx context.Context) (taskLLMSelection, error) {
+		current: func() (taskLLMSelection, error) {
 			return taskLLMSelection{profileID: 11, provider: provider}, nil
 		},
 		exhaust: func(taskLLMSelection, error) (db.TaskLLMTransition, error) {
@@ -512,7 +574,7 @@ func TestTaskLLMStreamSurfacesTransientAfterRetriesExhausted(t *testing.T) {
 		failErr:   errors.New("dial tcp: connection reset by peer"),
 	}
 	hooks := taskLLMStreamHooks{
-		current: func(ctx context.Context) (taskLLMSelection, error) {
+		current: func() (taskLLMSelection, error) {
 			return taskLLMSelection{profileID: 11, provider: provider}, nil
 		},
 		exhaust: func(taskLLMSelection, error) (db.TaskLLMTransition, error) {
@@ -537,7 +599,7 @@ func TestTaskLLMStreamDoesNotRetryDeterministicRejection(t *testing.T) {
 		failErr:   errors.New("anthropic: status 400: messages.1: invalid request"),
 	}
 	hooks := taskLLMStreamHooks{
-		current: func(ctx context.Context) (taskLLMSelection, error) {
+		current: func() (taskLLMSelection, error) {
 			return taskLLMSelection{profileID: 11, provider: provider}, nil
 		},
 		exhaust: func(taskLLMSelection, error) (db.TaskLLMTransition, error) {
@@ -633,7 +695,7 @@ func TestTaskLLMStreamStopsWhenChainExhausted(t *testing.T) {
 	provider := &scriptedLLMProvider{err: errors.New("billing_not_active")}
 	transitions := 0
 	hooks := taskLLMStreamHooks{
-		current: func(ctx context.Context) (taskLLMSelection, error) {
+		current: func() (taskLLMSelection, error) {
 			return taskLLMSelection{profileID: 11, provider: provider}, nil
 		},
 		exhaust: func(taskLLMSelection, error) (db.TaskLLMTransition, error) {
@@ -654,9 +716,9 @@ func TestTaskLLMStreamStopsWhenChainExhausted(t *testing.T) {
 func TestProfileDeleteRestoresQuotaBlockedIntentWhenFallbackAvailable(t *testing.T) {
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {
-		db.SkipPGUnavailable(t, err)
+		t.Skipf("postgres unavailable (%v) - skipping", err)
 	}
-	t.Cleanup(func() { _ = m.Close() })
+	defer m.Close()
 
 	profileID, err := m.pg.SaveProfile(&db.LLMProfile{
 		Name:   fmt.Sprintf("delete-quota-fallback-%d", time.Now().UnixNano()),

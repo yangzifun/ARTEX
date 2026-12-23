@@ -15,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Autumn-27/artex/agent"
 	pgdb "github.com/Autumn-27/artex/db"
 	"github.com/klauspost/compress/zstd"
 )
@@ -124,13 +123,6 @@ func stageTaskArchiveFiles(dataDir string, archiveID int64, taskID string, explo
 	} else if !os.IsNotExist(err) {
 		return nil, err
 	}
-	// The command-output spills of the task are packed and deleted with it.
-	spillDir := agent.TaskSpillDir(dataDir, taskID)
-	if _, err := os.Lstat(spillDir); err == nil {
-		targets = append(targets, archiveFileMove{Source: spillDir, Relative: filepath.Join("files", "spill", "tasks", taskID)})
-	} else if !os.IsNotExist(err) {
-		return nil, err
-	}
 	transcriptDir := filepath.Join(dataDir, "transcripts")
 	entries, err := os.ReadDir(transcriptDir)
 	if err != nil && !os.IsNotExist(err) {
@@ -193,16 +185,6 @@ func (s *taskArchiveFileStage) rollback() error {
 	if s == nil || s.done {
 		return nil
 	}
-	err := s.rollbackFiles()
-	if err == nil {
-		err = os.RemoveAll(s.root)
-	}
-	s.done = true
-	return err
-}
-
-// Keep the journal until the caller has also cleaned temporary packages.
-func (s *taskArchiveFileStage) rollbackFiles() error {
 	var errs []error
 	for i := len(s.journal.Moves) - 1; i >= 0; i-- {
 		move := s.journal.Moves[i]
@@ -228,6 +210,12 @@ func (s *taskArchiveFileStage) rollbackFiles() error {
 			errs = append(errs, err)
 		}
 	}
+	if len(errs) == 0 {
+		if err := os.RemoveAll(s.root); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	s.done = true
 	return errors.Join(errs...)
 }
 
@@ -239,11 +227,7 @@ func (s *taskArchiveFileStage) commit() error {
 	return os.RemoveAll(s.root)
 }
 
-// installTaskArchiveFiles moves the extracted workspace, spill directory and
-// transcripts back under the data directory. The workspace is the whole task
-// directory, run directories (main/, i<N>/) included; priv puts their ownership
-// back, and that of the spill directory.
-func installTaskArchiveFiles(dataDir, extractedDir, taskID string, archiveID int64, priv ExecPrivilege) (*taskArchiveRestoreFiles, error) {
+func installTaskArchiveFiles(dataDir, extractedDir, taskID string, archiveID int64) (*taskArchiveRestoreFiles, error) {
 	stage := &taskArchiveRestoreFiles{extracted: extractedDir}
 	numericTaskID, err := strconv.ParseInt(taskID, 10, 64)
 	if err != nil || numericTaskID <= 0 {
@@ -251,20 +235,8 @@ func installTaskArchiveFiles(dataDir, extractedDir, taskID string, archiveID int
 	}
 	sources := []restoredArchivePath{}
 	workspace := filepath.Join(extractedDir, "files", "tasks", taskID)
-	taskDir := filepath.Join(dataDir, "tasks", taskID)
-	hasWorkspace := false
 	if _, err := os.Lstat(workspace); err == nil {
-		sources = append(sources, restoredArchivePath{Source: workspace, Destination: taskDir})
-		hasWorkspace = true
-	} else if !os.IsNotExist(err) {
-		return nil, err
-	}
-	spill := filepath.Join(extractedDir, "files", "spill", "tasks", taskID)
-	spillDir := agent.TaskSpillDir(dataDir, taskID)
-	hasSpill := false
-	if _, err := os.Lstat(spill); err == nil {
-		sources = append(sources, restoredArchivePath{Source: spill, Destination: spillDir})
-		hasSpill = true
+		sources = append(sources, restoredArchivePath{Source: workspace, Destination: filepath.Join(dataDir, "tasks", taskID)})
 	} else if !os.IsNotExist(err) {
 		return nil, err
 	}
@@ -298,18 +270,6 @@ func installTaskArchiveFiles(dataDir, extractedDir, taskID string, archiveID int
 		if err := os.Rename(move.Source, move.Destination); err != nil {
 			_ = stage.rollback()
 			return nil, err
-		}
-	}
-	if hasWorkspace {
-		if err := shareRestoredTaskDir(priv, taskDir); err != nil {
-			_ = stage.rollback()
-			return nil, fmt.Errorf("restore the run directory ownership of %s: %w", taskDir, err)
-		}
-	}
-	if hasSpill {
-		if err := shareRestoredSpillDir(priv, spillDir); err != nil {
-			_ = stage.rollback()
-			return nil, fmt.Errorf("restore the spill directory ownership of %s: %w", spillDir, err)
 		}
 	}
 	return stage, nil
@@ -468,33 +428,18 @@ func recoverTaskArchiveStages(dataDir string, pg *pgdb.DB) error {
 			errs = append(errs, getErr)
 			continue
 		}
-		if archive != nil && archive.ArchivePath != "" && archive.SHA256 != "" {
+		if archive != nil && archive.State == pgdb.ArchiveReady {
 			if err := os.RemoveAll(root); err != nil {
 				errs = append(errs, err)
 			}
 			continue
 		}
 		stage := &taskArchiveFileStage{root: root, payload: filepath.Join(root, "payload"), journal: journal}
-		if err := stage.rollbackFiles(); err != nil {
+		if err := stage.rollback(); err != nil {
 			errs = append(errs, err)
-			continue
 		}
-		// The process can exit after compression but before an upload journal or
-		// database location exists. Remove that temporary package only after the
-		// source-file rollback succeeds, for both local and remote backends.
-		packagePath := taskArchivePath(dataDir, journal.ArchiveID, journal.TaskID)
-		if err := validateArchivePath(dataDir, packagePath); err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		// A crash inside compression leaves .partial, before any upload journal.
-		// Retain this staging journal on cleanup failure so startup can retry.
-		if err := errors.Join(removeLocalArchivePackage(packagePath), removeLocalArchivePackage(packagePath+".partial")); err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		if err := os.RemoveAll(root); err != nil {
-			errs = append(errs, err)
+		if archive != nil && archive.ArchivePath != "" {
+			_ = os.Remove(archive.ArchivePath)
 		}
 	}
 	return errors.Join(errs...)
@@ -558,7 +503,7 @@ func stageTaskArchivePackageDelete(archivePath string, archiveID int64) (string,
 	staged := archivePath + fmt.Sprintf(".deleting-%d", archiveID)
 	if _, err := os.Lstat(staged); err == nil {
 		if _, originalErr := os.Lstat(archivePath); originalErr == nil {
-			return staged, false, errors.New("archive package original and delete-staging files both exist")
+			return staged, false, errors.New("归档包原文件和删除暂存文件同时存在")
 		} else if !os.IsNotExist(originalErr) {
 			return staged, false, originalErr
 		}
@@ -632,17 +577,13 @@ func writeTaskArchivePackage(path, payloadDir string, snapshot *pgdb.TaskArchive
 		if err != nil {
 			return err
 		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			// The archive format supports only regular files and directories end to end (the
-			// unpacker errors out on other types), so symlinks cannot be restored. Skip rather
-			// than fail the whole package: the link target is not read (lstat, never leaves the tree) and no symlink entry is written; when a link points inside the tree, the target file itself is still walked and archived separately.
-			log.Printf("[task-archive] skipping symlink (unsupported by the archive, other files unaffected): %s", current)
-			return nil
-		}
-		if !entry.IsDir() && !info.Mode().IsRegular() {
-			// A named pipe, socket or device left by a command: opening a pipe blocks until
-			// a writer appears, tar refuses a socket, and the unpacker refuses the rest.
-			log.Printf("[task-archive] skipping a file that is not regular (unsupported by the archive): %s", current)
+		if !info.IsDir() && !info.Mode().IsRegular() {
+			// 归档格式端到端只支持普通文件与目录（解包端对其它类型直接报错），
+			// 无法还原符号链接、Unix socket、命名管道等特殊文件。跳过而非整包失败：
+			// 不跟随符号链接（lstat，不越出目录树），避免 tar.FileInfoHeader 对 socket
+			// 报错或 os.Open 对 FIFO 阻塞，也不写入不支持的条目；符号链接指向树内时目标
+			// 文件本身仍会被单独遍历归档。
+			log.Printf("[task-archive] 跳过%s（归档不支持，不影响其它文件）：%s", unsupportedArchiveEntryKind(info.Mode()), filepath.ToSlash(relative))
 			return nil
 		}
 		header, err := tar.FileInfoHeader(info, "")
@@ -699,6 +640,21 @@ func writeTaskArchivePackage(path, payloadDir string, snapshot *pgdb.TaskArchive
 	return originalSize, compressedSize, checksum, nil
 }
 
+func unsupportedArchiveEntryKind(mode fs.FileMode) string {
+	switch {
+	case mode&fs.ModeSymlink != 0:
+		return "符号链接"
+	case mode&fs.ModeSocket != 0:
+		return "Unix socket"
+	case mode&fs.ModeNamedPipe != 0:
+		return "命名管道"
+	case mode&fs.ModeDevice != 0:
+		return "设备文件"
+	default:
+		return fmt.Sprintf("特殊文件(%s)", mode.Type())
+	}
+}
+
 func extractTaskArchivePackage(path, expectedSHA, destination string) error {
 	file, err := os.Open(path)
 	if err != nil {
@@ -717,7 +673,13 @@ func extractTaskArchivePackage(path, expectedSHA, destination string) error {
 			return err
 		}
 	}
-	decoder, err := zstd.NewReader(file)
+	return extractTarZst(file, destination, maxArchiveFiles)
+}
+
+// extractTarZst unpacks a zstd-compressed tar stream of plain files and
+// directories into destination, refusing entries that would escape it.
+func extractTarZst(input io.Reader, destination string, maxFiles int) error {
+	decoder, err := zstd.NewReader(input)
 	if err != nil {
 		return err
 	}
@@ -737,17 +699,17 @@ func extractTaskArchivePackage(path, expectedSHA, destination string) error {
 			return err
 		}
 		entries++
-		if entries > maxArchiveFiles || header.Size < 0 || total+header.Size > maxArchiveBytes {
-			return errors.New("task archive exceeds extraction safety limits")
+		if entries > maxFiles || header.Size < 0 || total+header.Size > maxArchiveBytes {
+			return errors.New("archive exceeds extraction safety limits")
 		}
 		total += header.Size
 		clean := filepath.Clean(filepath.FromSlash(header.Name))
 		if clean == "." || filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
-			return fmt.Errorf("unsafe task archive path %q", header.Name)
+			return fmt.Errorf("unsafe archive path %q", header.Name)
 		}
 		target := filepath.Join(destination, clean)
 		if relative, err := filepath.Rel(destination, target); err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
-			return fmt.Errorf("unsafe task archive target %q", header.Name)
+			return fmt.Errorf("unsafe archive target %q", header.Name)
 		}
 		switch header.Typeflag {
 		case tar.TypeDir:
@@ -768,7 +730,7 @@ func extractTaskArchivePackage(path, expectedSHA, destination string) error {
 				return err
 			}
 		default:
-			return fmt.Errorf("unsupported task archive entry type %d", header.Typeflag)
+			return fmt.Errorf("unsupported archive entry type %d", header.Typeflag)
 		}
 	}
 	return nil

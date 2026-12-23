@@ -3,6 +3,7 @@ package db
 import (
 	"database/sql"
 	"fmt"
+	"sync"
 	"time"
 )
 
@@ -57,7 +58,13 @@ func (d *DB) ToolStats(expID *int64, q string) ([]ToolStat, error) {
 SELECT COALESCE(NULLIF(u.tool,''),'-') AS tool, COUNT(*) AS total,
        COUNT(*) FILTER (WHERE COALESCE(r.is_error,false)) AS errors
 FROM activity u
-LEFT JOIN activity r ON r.tool_use_id = u.tool_use_id AND r.kind = 'tool_result'
+LEFT JOIN LATERAL (
+    SELECT result.is_error
+    FROM activity result
+    WHERE result.exploration_id = u.exploration_id AND result.tool_use_id = u.tool_use_id
+      AND result.kind = 'tool_result'
+    ORDER BY result.id DESC LIMIT 1
+) r ON true
 `+where+`
 GROUP BY 1
 ORDER BY total DESC, tool ASC`, args...)
@@ -91,22 +98,30 @@ func (d *DB) ListCommands(expID *int64, q string, page, size int) ([]CommandReco
 
 	where, args, argN := commandFilter(expID, q)
 
-	// count
-	var total int
-	countQ := `SELECT COUNT(*) FROM activity u ` + where
-	if err := d.QueryRow(countQ, args...).Scan(&total); err != nil {
+	total, err := d.commandCount(expID, q, where, args)
+	if err != nil {
 		return nil, 0, err
 	}
 
-	// data query: join tool_use with its tool_result
+	// Select narrow IDs before fetching full input/output bodies and pairing results.
 	dataQ := `
+WITH page AS MATERIALIZED (
+    SELECT u.id FROM activity u ` + where + `
+    ORDER BY u.id DESC
+    LIMIT $` + fmt.Sprintf("%d", argN) + ` OFFSET $` + fmt.Sprintf("%d", argN+1) + `
+)
 SELECT u.id, u.exploration_id, COALESCE(u.worker,''), COALESCE(u.tool,''), COALESCE(u.detail,''),
        COALESCE(r.detail,''), COALESCE(r.is_error, false), u.created_at
-FROM activity u
-LEFT JOIN activity r ON r.tool_use_id = u.tool_use_id AND r.kind = 'tool_result'
-` + where + `
-ORDER BY u.id DESC
-LIMIT $` + fmt.Sprintf("%d", argN) + ` OFFSET $` + fmt.Sprintf("%d", argN+1)
+FROM page
+JOIN activity u ON u.id=page.id
+LEFT JOIN LATERAL (
+    SELECT result.detail, result.is_error
+    FROM activity result
+    WHERE result.exploration_id = u.exploration_id AND result.tool_use_id = u.tool_use_id
+      AND result.kind = 'tool_result'
+    ORDER BY result.id DESC LIMIT 1
+) r ON true
+ORDER BY u.id DESC`
 
 	args = append(args, size, offset)
 	rows, err := d.Query(dataQ, args...)
@@ -124,6 +139,53 @@ LIMIT $` + fmt.Sprintf("%d", argN) + ` OFFSET $` + fmt.Sprintf("%d", argN+1)
 		out = append(out, c)
 	}
 	return out, total, rows.Err()
+}
+
+type commandCountKey struct {
+	ExplorationID int64
+	Filtered      bool
+	Search        string
+}
+type commandCountEntry struct {
+	mu    sync.Mutex
+	until time.Time
+	total int
+}
+
+// Counts can lag writes by five seconds. Entries are bounded and concurrent
+// requests for the same filter share the refresh.
+func (d *DB) commandCount(expID *int64, q, where string, args []any) (int, error) {
+	key := commandCountKey{Search: q}
+	if expID != nil {
+		key.ExplorationID, key.Filtered = *expID, true
+	}
+	d.commandCountsMu.Lock()
+	if d.commandCounts == nil {
+		d.commandCounts = make(map[commandCountKey]*commandCountEntry)
+	}
+	entry := d.commandCounts[key]
+	if entry == nil {
+		if len(d.commandCounts) >= 128 {
+			for old := range d.commandCounts {
+				delete(d.commandCounts, old)
+				break
+			}
+		}
+		entry = &commandCountEntry{}
+		d.commandCounts[key] = entry
+	}
+	d.commandCountsMu.Unlock()
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
+	if time.Now().Before(entry.until) {
+		return entry.total, nil
+	}
+	var total int
+	if err := d.QueryRow("SELECT COUNT(*) FROM activity u "+where, args...).Scan(&total); err != nil {
+		return 0, err
+	}
+	entry.total, entry.until = total, time.Now().Add(5*time.Second)
+	return total, nil
 }
 
 // LLMRecord is one recorded LLM API call (request + response).
@@ -153,13 +215,57 @@ type LLMRecord struct {
 	RawResponse string `json:"raw_response,omitempty"`
 }
 
-// EnsureLLMRecordsTable creates the llm_records table if it does not exist, by
-// re-running the idempotent migration 0001_llm_records.sql. Open already applies
-// it through the migration runner; this stays for callers that want the table
-// guaranteed. It takes the schema lock in its own transaction, so it must not be
-// called while Open holds that lock.
+const llmRecordsSchema = `
+CREATE TABLE IF NOT EXISTS llm_records (
+    id            BIGSERIAL PRIMARY KEY,
+    ts            TIMESTAMPTZ DEFAULT now(),
+    model         TEXT,
+    profile_name  TEXT,
+    session_id    TEXT,
+    task_id       TEXT,
+    worker        TEXT,
+    latency_ms    INTEGER,
+    input_tokens  INTEGER,
+    output_tokens INTEGER,
+    cache_read    INTEGER,
+    cache_write   INTEGER,
+    status        TEXT,
+    error         TEXT,
+    request_body  TEXT,
+    response_body TEXT,
+    raw_request   TEXT,
+    raw_response  TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_llm_records_ts ON llm_records(ts);
+CREATE INDEX IF NOT EXISTS idx_llm_records_session ON llm_records(session_id);
+`
+
+// llmRecordsMigrate adds new columns to existing tables.
+const llmRecordsMigrate = `
+ALTER TABLE llm_records ADD COLUMN IF NOT EXISTS task_id TEXT;
+ALTER TABLE llm_records ADD COLUMN IF NOT EXISTS worker TEXT;
+ALTER TABLE llm_records ADD COLUMN IF NOT EXISTS profile_name TEXT;
+ALTER TABLE llm_records ADD COLUMN IF NOT EXISTS raw_request TEXT;
+ALTER TABLE llm_records ADD COLUMN IF NOT EXISTS raw_response TEXT;
+`
+
+// EnsureLLMRecordsTable creates the llm_records table if it does not exist.
 func (d *DB) EnsureLLMRecordsTable() error {
-	return d.execEmbeddedMigration(llmRecordsMigration)
+	tx, err := d.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if err := coordinateWithSchemaMigration(tx); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(llmRecordsSchema); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(llmRecordsMigrate); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // InsertLLMRecord stores one LLM call record.
