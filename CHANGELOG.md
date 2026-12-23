@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+### 峰巢（VulnHub）独立客户端接入（本地改造）
+
+- 基于上游 **v0.3.43**（`04ecb98f`）获取并改造；基线 tag `upstream-v0.3.43`。
+- 新增 `client/vulnhub`：峰巢 API 客户端（validate / push_vuln / evidence / chain / bulk-async / retest / initial-snapshot / tickets / callback）、当前平台 10 要素/类型证明门禁、verification 四态映射、finding→payload 映射、proof 生成、D100 复测构造、工单回调构造。
+- 新增 `config.Vulnhub`（`ARTEX_VULNHUB_*` / `config.json`；`autoSubmit=false`、`blockNewInRetest=true`）与 `vulnhub_submissions` / `vulnhub_submission_events` 状态表。
+- 新增运行时路由：`POST /api/exploration/findings/{id}/vulnhub/submit`、`GET .../vulnhub`、`GET /api/vulnhub/status`、`POST /api/vulnhub/test`、`POST /api/vulnhub/halt/clear`；`update_finding_report` 后自动重试、`FindingRecorder` 包装自动档。
+- 说明与边界：`docs/VULNHUB-CLIENT.md`。初测提交闭环已接全；retest / chain / bulk / callback 为 SDK + 纯函数，内核 HTTP 入口待后续阶段。
+
 ## [0.3.43] - 2026-12-23
 
 ### 安全合规

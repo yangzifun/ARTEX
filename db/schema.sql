@@ -1287,6 +1287,49 @@ CREATE INDEX IF NOT EXISTS idx_finding_traffic_order ON finding_traffic_bindings
 CREATE INDEX IF NOT EXISTS idx_finding_traffic_snapshot ON finding_traffic_bindings(snapshot_id);
 
 -- =====================================================================
+-- L.2 峰巢（VulnHub）提交状态 / 审计
+-- 独立于 findings 表：删 finding 后仍保留平台映射与审计轨迹（不建外键）。
+-- externalId 是稳定幂等键；payload/gate/receipt 均为 JSONB，不含 API Key。
+-- =====================================================================
+CREATE TABLE IF NOT EXISTS vulnhub_submissions (
+    id               BIGSERIAL PRIMARY KEY,
+    finding_id       BIGINT NOT NULL,
+    case_id          BIGINT NOT NULL DEFAULT 0,
+    project_id       TEXT NOT NULL,
+    external_id      TEXT NOT NULL,
+    platform_vuln_id TEXT NOT NULL DEFAULT '',
+    platform_code    TEXT NOT NULL DEFAULT '',
+    state            TEXT NOT NULL DEFAULT 'blocked', -- blocked|submitting|submitted|failed|conflict|halted
+    verification     TEXT NOT NULL DEFAULT '',        -- local ARTEX classification (metadata only)
+    gate             JSONB NOT NULL DEFAULT '{}'::jsonb,
+    payload          JSONB NOT NULL DEFAULT '{}'::jsonb,
+    payload_hash     TEXT NOT NULL DEFAULT '',
+    receipt          JSONB NOT NULL DEFAULT '{}'::jsonb,
+    attempts         INTEGER NOT NULL DEFAULT 0,
+    last_error_code  TEXT NOT NULL DEFAULT '',
+    last_error       TEXT NOT NULL DEFAULT '',
+    submitted_at     TIMESTAMPTZ,
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (project_id, external_id),
+    UNIQUE (finding_id, project_id)
+);
+CREATE INDEX IF NOT EXISTS idx_vulnhub_submissions_state ON vulnhub_submissions(state, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_vulnhub_submissions_finding ON vulnhub_submissions(finding_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_vulnhub_submissions_platform ON vulnhub_submissions(platform_vuln_id) WHERE platform_vuln_id <> '';
+
+CREATE TABLE IF NOT EXISTS vulnhub_submission_events (
+    id            BIGSERIAL PRIMARY KEY,
+    submission_id BIGINT REFERENCES vulnhub_submissions(id) ON DELETE CASCADE,
+    finding_id    BIGINT NOT NULL,
+    kind          TEXT NOT NULL,
+    detail        JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_vulnhub_events_submission ON vulnhub_submission_events(submission_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_vulnhub_events_finding ON vulnhub_submission_events(finding_id, id DESC);
+
+-- =====================================================================
 -- M. 后端日志持久化
 -- =====================================================================
 CREATE TABLE IF NOT EXISTS server_logs (

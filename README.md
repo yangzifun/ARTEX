@@ -16,6 +16,8 @@ AI 自主渗透测试系统（Go 后端 + Next.js 前端）
 
 ---
 
+> **本地改造分支（2026-12-23）**：本仓基于上游 ARTEX **v0.3.43**（`04ecb98f`，基线 tag `upstream-v0.3.43`）获取并改造，新增「峰巢独立客户端」：`client/vulnhub` SDK、`config.vulnhub`、finding 提交出口（`POST /api/exploration/findings/{id}/vulnhub/submit`，人工默认/自动可选）与 `vulnhub_submissions` 状态表；改造范围、配置与已知边界见 [docs/VULNHUB-CLIENT.md](docs/VULNHUB-CLIENT.md)。上游功能与安全修复全部保留。
+>
 > **链式反应「开源守护计划」**：免费为开源基础设施项目提供价值 3 万元/月的 CYBER AI 安全检测额度（赠送 3 个月），并由专业团队协助修复，零门槛服务开源社区。
 > 链接：[chainreactors.ai/guardian](https://www.chainreactors.ai/guardian/)
 

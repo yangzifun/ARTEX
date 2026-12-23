@@ -28,6 +28,9 @@ type Database struct {
 type Config struct {
 	Database Database `json:"database"`
 	SkillDir string   `json:"skill_dir"`
+	// Vulnhub holds the ARTEX → VulnHub client configuration. LoadVulnhub
+	// applies ARTEX_VULNHUB_* env overrides on top of this block.
+	Vulnhub Vulnhub `json:"vulnhub"`
 }
 
 // BaseDir is the directory that anchors all runtime artifacts (config.json and

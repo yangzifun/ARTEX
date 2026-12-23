@@ -647,6 +647,12 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			if n == 0 {
 				return actool.Errorf(fmt.Sprintf("未找到 finding_id=%d 对应的漏洞记录(先用 report_finding 登记)", nodeID)), nil
 			}
+			// Optional auto-submit exit: the report is now saved (and screenshots
+			// archived). If autoSubmit is false this is an immediate no-op; a
+			// blocked gate is retried by later report/evidence updates.
+			if fid > 0 {
+				s.kickVulnhubAuto(fid, "report_updated")
+			}
 			return actool.Text(fmt.Sprintf("finding %d report updated (%d chars)", nodeID, len(a.Report))), nil
 		})
 }
