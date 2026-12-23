@@ -31,6 +31,18 @@
 - **测试**：新增 `guard/roe_test.go`、`client/vulnhub/scope_test.go`、`heartbeat_test.go`、`ticket_callback_test.go`、`server/vulnhub_{heartbeat,scope,retest,prompt}_test.go`、`server/update_disabled_test.go`、`selfupdate/disabled_test.go`；`go build ./...`、`go vet` 通过；新增测试全绿（见验收记录）。
 - **未完成**：M6 Yakit 真实截图（本机 11432 Yakit MCP 无 screenshot 工具、`-t screenshot` 实例返回 Tools not supported）；M10 版式级对齐；无 ARTEX PostgreSQL 的 live E2E（仅 fake/httptest）；前端未加二开新功能 UI。
 
+### TSF 工作台功能对齐：工单/回调处理、链路、证据、批量与拉取（2026-12-23 第三阶段）
+
+对照 TSF D87 `workbench/*`（vulns/chains/tickets/evidences/retests）补齐 ARTEX 缺口；**回调处理为重点**。
+
+- **Tickets + 回调处理**（`client/vulnhub/ticket*.go`、`callback_gate.go`；`server/vulnhub_tickets*.go`）：新增 `GET /api/vulnhub/tickets`（allowlist/筛选/分页/统计）、`GET /api/vulnhub/tickets/{ticketId}`（detail + `missing[]` + `is_retest_ticket`）、`POST .../reply`（body/visibility 校验）、**`POST /api/vulnhub/tickets/{ticketId}/callback`** 与 `.../handle`。回调先做 body 校验 → 取 ticket detail → 项目 allowlist/状态校验 → 提取 `contentSnapshot.auditItem.missing[]`（fallback related/top-level）→ 移植 TSF `evaluateTicketCallbackCoverage` 的本地覆盖门禁（缺项 400 `TICKET_CALLBACK_MISSING` + missing/coverage，零远端写入）→ 初测工单支持从本地已映射 finding 自动构建 fields/testCases/evidenceIds（`auto`/空 body）→ 复测工单仅原样 `retest`（缺失时可由本地最新 finding_retests 自动构建）→ `CallbackTicket`。成功/失败/401 写 `vulnhub_submission_events`；401 持久化 halt，读可用、写 409 `VULNHUB_HALTED`。新增 SDK `ListTicketsFiltered`/`GetTicketDetail`/`ReplyTicket`/`UpdateTicketStatus`、`ValidateCallbackBody`/`EvaluateCallbackCoverage`/`ShapeMissing`。
+- **Chains**（`client/vulnhub/chain.go`；`server/vulnhub_chain*.go`）：`GET /api/vulnhub/chains`、`GET .../{chainId}`、`POST /api/vulnhub/chains`、`PATCH .../{chainId}`、`POST .../{chainId}/status`、`POST /api/vulnhub/chains/validate`、`POST /api/exploration/findings/{id}/vulnhub/chain`（由 finding 映射的 vulnId 构建单步链）。含项目 allowlist/归属校验、TSF 风格创建/更新预检（缺项 `CHAIN_ELEMENTS_MISSING`）、状态枚举、`externalId` 冲突、401 halt；SDK 新增 `ListChains/GetChain/UpdateChain/UpdateChainStatus/ValidateChain`。`ChainStep` 暂未含 `attackTactic/attackTechnique`，显式传入会被 400 拒绝（不静默丢）。
+- **Evidences**（`client/vulnhub/evidence.go`；`server/vulnhub_evidence*.go`）：`GET /api/vulnhub/evidences`、`GET .../{id}`、`GET /api/vulnhub/vulns/{vulnId}/evidences`、`POST /api/vulnhub/evidences`（JSON base64 / 本地 finding proof / 本地 traffic evidenceRef 上传）、`POST .../signed-url`（路径/evidenceId 归属校验 + URL 绝对化）、`POST .../attach`（vuln/chain，归属与同项目校验）、`PATCH .../{id}`（caption）。SDK 新增 `ListEvidences/GetEvidence/ListVulnEvidences/SignedEvidenceURLs/AttachEvidence/UpdateEvidence/GetEvidenceTarget`。删除/解除关联未做（需人工密码，token 不可用，避免代传密码）。
+- **Bulk/Pull**（`client/vulnhub/pull.go`；`server/vulnhub_bulk*.go`）：`GET /api/vulnhub/vulns`、`GET /api/vulnhub/vulns/{vulnId}`（项目归属校验）、`POST /api/vulnhub/vulns/bulk-async`（`findingIds[]` 或显式 `vulns[]`，本地构建/门禁/证据上传/阶段守卫/自动 batchKey，全门禁失败 422 零远端）、`GET /api/vulnhub/jobs/{jobId}`、`POST .../retry`。SDK 新增 `GetVulnDetail`。不自动回写 bulk job 结果到本地映射（需调用方轮询 job；后续可加）。
+- **接线**：`server/vulnhub_api.go` 的 `registerVulnhub` 追加 `registerVulnhubTickets/Chains/Evidence/Bulk`；共 **24 条新路由**（JWT 本地保护）。无新增 DB schema（事件复用 `vulnhub_submission_events`，bulk 全局事件 `finding_id=0`）。
+- **测试**：新增客户端/服务端 parity 测试（tickets 20、chain 20+、evidence 26、bulk 34 等，fake/httptest 无 PG）；`go build ./...`、`go vet ./client/vulnhub ./server` 通过；`go test ./client/vulnhub -count=1` 全绿；`go test ./server -run 'Vulnhub|...' -count=1` 全绿（含原 retest/heartbeat/scope/prompt/update 回归）。
+- **未做/边界**：TSF 的「回调成功后自动进入 DSH 会话」「Insight/Review/AI reproduce」不照搬（ARTEX 独立任务模型）；ticket 状态更新/分配过滤未暴露 HTTP（SDK `UpdateTicketStatus` 已有）；bulk 无后台 job 结果回写；evidence 删除/unlink 未做；无真实 PG E2E；无前端 UI。
+
 ## [0.3.43] - 2026-12-23
 
 ### 安全合规

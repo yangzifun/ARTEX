@@ -240,6 +240,9 @@ func writeVulnhubRetestError(w http.ResponseWriter, err error) {
 				body["details"] = re.Details
 			}
 		}
+		if re.Coverage != nil {
+			body["coverage"] = re.Coverage
+		}
 		if re.Halted {
 			body["halted"] = true
 		}

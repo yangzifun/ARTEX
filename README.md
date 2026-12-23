@@ -26,6 +26,7 @@ AI 自主渗透测试系统（Go 后端 + Next.js 前端）
 > 本节对应 VulnHub 定制/受管部署；通用上游功能说明仍适用。**上游 README 的「仅限个人学习/本地验证」使用声明比本项目的「仅限授权测试」更严格，二者冲突以更严格者为准，详见合规文档。**
 
 - **实现与接口**：`client/vulnhub` SDK、`config.Vulnhub`、初测提交/门禁/复测/工单/心跳等见 [docs/VULNHUB-CLIENT.md](docs/VULNHUB-CLIENT.md) 与 [CHANGELOG.md](CHANGELOG.md)。
+- **TSF 工作台对齐（vulnhub.3）**：tickets 列表/详情/回复 + **回调处理（missing[] 本地覆盖门禁、自动构建、复测 raw retest）**、chains、evidences、bulk/pull 共 24 条新路由，见 [docs/VULNHUB-CLIENT.md §14](docs/VULNHUB-CLIENT.md)。
 - **受管构建**（钉版 Go、GOPROXY 兜底、内嵌前端、Linux/Windows amd64、ZIP + `SHA256SUMS`）：`ARTEX_BUILD_VERSION=0.3.43-vulnhub.1 bash scripts/build-vulnhub.sh`（Windows 可用 `scripts/build-vulnhub.ps1`；需 `go.mod` 钉版 Go，当前 1.26.10；非钉版默认失败，仅本地验证可 `ARTEX_ALLOW_GO_MISMATCH=1` 或 `GOTOOLCHAIN=go1.26.10`）。产物在 `dist/vulnhub/`，详见 [docs/VULNHUB-DEPLOYMENT.md](docs/VULNHUB-DEPLOYMENT.md) §4。
 - **自更新禁用**：ZIP 内 `start-vulnhub.sh/.bat` 固定 `ARTEX_SELFUPDATE_DISABLED=1`；`/api/update/check` 返回 `disabled:true`，apply/rollback/stream/settings 写入返回 403，且不访问 GitHub/不换装。**受管实例请用发布包升级，不要使用下文「更新升级」的页面一键更新或上游 `update.sh`。**
 - **部署基线**：独立 PostgreSQL + `data/`；8787/8788 仅回环/内网 + TLS 反代；Yakit MCP（11432）仅内网；推荐 Linux + Docker 沙箱。拓扑、配置、备份/升级/回滚与验收清单见 [docs/VULNHUB-DEPLOYMENT.md](docs/VULNHUB-DEPLOYMENT.md)。

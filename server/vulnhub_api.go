@@ -28,6 +28,11 @@ func (s *Server) registerVulnhub(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/vulnhub/status", s.vulnhubStatus)
 	mux.HandleFunc("POST /api/vulnhub/test", s.vulnhubTest)
 	mux.HandleFunc("POST /api/vulnhub/halt/clear", s.vulnhubClearHalt)
+	// TSF-parity workbench routes: tickets/callback, chains, evidences, bulk/pull.
+	s.registerVulnhubTickets(mux)
+	s.registerVulnhubChains(mux)
+	s.registerVulnhubEvidence(mux)
+	s.registerVulnhubBulk(mux)
 }
 
 func (s *Server) vulnhubSubmitFinding(w http.ResponseWriter, r *http.Request) {
