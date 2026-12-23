@@ -3,11 +3,15 @@ package vulnhub
 import "encoding/json"
 
 // Missing is one missing submission element, matching the platform's
-// {key,label,hint} shape.
+// {key,label,hint} shape. Level/Required are additive fields used by ticket
+// content snapshots' missing[] items (shapeMissingItems); older validation
+// responses omit them and Required stays nil ("unknown" → treated required).
 type Missing struct {
-	Key   string `json:"key"`
-	Label string `json:"label"`
-	Hint  string `json:"hint"`
+	Key      string `json:"key"`
+	Label    string `json:"label"`
+	Level    string `json:"level,omitempty"`
+	Required *bool  `json:"required,omitempty"`
+	Hint     string `json:"hint,omitempty"`
 }
 
 // VulnTestCase mirrors VulnTestCaseDto.
@@ -259,24 +263,47 @@ type Retest struct {
 	CreatedAt  string `json:"createdAt"`
 }
 
-// Ticket is the subset of a report ticket ARTEX consumes.
+// Ticket is the subset of a report ticket ARTEX consumes. The detail/list
+// fields are additive; older callers only read the original subset.
 type Ticket struct {
-	ID          string `json:"id"`
-	No          string `json:"no"`
-	Status      string `json:"status"`
-	SourceType  string `json:"sourceType"`
-	TargetType  string `json:"targetType"`
-	TargetID    string `json:"targetId"`
-	TargetCode  string `json:"targetCode"`
-	TargetTitle string `json:"targetTitle"`
-	ProjectID   string `json:"projectId"`
-	Cycle       int    `json:"cycle"`
+	ID           string `json:"id"`
+	No           string `json:"no"`
+	Status       string `json:"status"`
+	SourceType   string `json:"sourceType"`
+	TargetType   string `json:"targetType"`
+	TargetID     string `json:"targetId"`
+	TargetCode   string `json:"targetCode"`
+	TargetTitle  string `json:"targetTitle"`
+	Title        string `json:"title,omitempty"`
+	ProjectID    string `json:"projectId"`
+	ProjectCode  string `json:"projectCode,omitempty"`
+	ProjectName  string `json:"projectName,omitempty"`
+	ReportID     string `json:"reportId,omitempty"`
+	Cycle        int    `json:"cycle,omitempty"`
+	AssigneeID   string `json:"assigneeId,omitempty"`
+	AssigneeName string `json:"assigneeName,omitempty"`
+	MessageCount int    `json:"messageCount,omitempty"`
+	CreatedAt    string `json:"createdAt,omitempty"`
+	UpdatedAt    string `json:"updatedAt,omitempty"`
+	ClosedAt     string `json:"closedAt,omitempty"`
 }
 
 // TicketList is the envelope from GET /report-tickets.
 type TicketList struct {
-	Items []Ticket `json:"items"`
-	Total int      `json:"total"`
+	Items    []Ticket     `json:"items"`
+	Total    int          `json:"total"`
+	Page     int          `json:"page,omitempty"`
+	PageSize int          `json:"pageSize,omitempty"`
+	Stats    *TicketStats `json:"stats,omitempty"`
+}
+
+// TicketStats mirrors the platform's ticket counters (same visibility scope as
+// the list). A nil Stats pointer means the platform did not provide counters.
+type TicketStats struct {
+	Open     int `json:"open"`
+	Answered int `json:"answered"`
+	Closed   int `json:"closed"`
+	Total    int `json:"total"`
 }
 
 // TicketCallbackInput mirrors CreateTicketCallbackDto.
@@ -286,6 +313,7 @@ type TicketList struct {
 // must not gain explicit null vulnStatus/isFixed fields). Callers can pass an
 // already-encoded object; BuildTicketCallback leaves Retest nil.
 type TicketCallbackInput struct {
+	TicketID            string          `json:"ticketId,omitempty"`
 	VerificationSummary string          `json:"verificationSummary,omitempty"`
 	Fields              map[string]any  `json:"fields,omitempty"`
 	TestCases           []VulnTestCase  `json:"testCases,omitempty"`

@@ -391,3 +391,48 @@ key 轮换清熔断、复测期新发现拦截/已映射放行、项目阶段锁
 - 受管构建：`scripts/build-vulnhub.sh` / `.ps1` 钉 `go.mod` 的 Go 版本（当前 **go1.26.10**；可用 `GOTOOLCHAIN=go1.26.10`）、`-trimpath -tags embedui`、输出 `dist/vulnhub/*.zip` + `SHA256SUMS` + `BUILD-INFO.txt`；ZIP 内 `start-vulnhub.sh/.bat` 强制 `ARTEX_SELFUPDATE_DISABLED=1`。
 - 自更新禁用：`ARTEX_SELFUPDATE_DISABLED=1` 时 `/api/update/check` 返回 `disabled:true,has_update:false`（不查 GitHub），apply/rollback/stream/settings 写入 403；`selfupdate` 启动钩子短路。部署/合规详见 `docs/VULNHUB-DEPLOYMENT.md`、`docs/VULNHUB-COMPLIANCE.md`、`NOTICE-VULNHUB.md`、`docs/VULNHUB-REPORT-MAPPING.md`。
 - 已知未完成：M6 真实 Yakit 截图（当前 11432 无 screenshot 工具，`-t screenshot` 实例返回 Tools not supported）；M10 版式级对齐；前端 UI 未接新端点；无 ARTEX PG 的 live E2E（仅 fake/httptest）。
+
+## 14. TSF 工作台功能对齐（v0.3.43-vulnhub.3，2026-12-23）
+
+对照 TSF `workbench/*` 检查并补齐；**回调处理（tickets/callback）为重点**。完整缺口表见 `TSF/verify/artex-tsf-parity-gap-20261223.md`。
+
+### 14.1 Tickets 与回调处理
+
+| 端点（JWT 本地） | 说明 |
+|---|---|
+| `GET /api/vulnhub/tickets?projectId=&status=&targetType=&sourceType=&page=&pageSize=&q=&includeClosed=` | 列表/筛选/分页/统计；项目 allowlist；未传 projectId 时 default→单项目→合并已配置项目；跨项目行丢弃并重算 total |
+| `GET /api/vulnhub/tickets/{ticketId}` | 详情 + `missing[]`/`is_retest_ticket`/`local_gate`；ticket.projectId ∉ allowlist → 403 `ARTEX_PROJECT_DENIED` |
+| `POST /api/vulnhub/tickets/{ticketId}/reply` | `{body, visibility(public\|internal)}`，未知键/空/超长在远端前 400 `TICKET_REPLY_INVALID`；成功后 `{ok,ticket_id,project_id,reply}` |
+| **`POST /api/vulnhub/tickets/{ticketId}/callback`** | 见下；返回 `{ok,ticket_id,project_id,target_type,target_id,auto_built,finding_id,submission_id,coverage,local_gate_checked,receipt,callback}` |
+| `POST /api/vulnhub/tickets/{ticketId}/handle` | 别名：强制 auto 模式的 callback（空 body 可） |
+
+**回调处理流程（对齐 TSF `tickets.service.callback` + `workbench-ticket-gates.ts`）：**
+
+1. 先 `ValidateCallbackBody`（顶层键仅 `verificationSummary/fields/testCases/evidenceIds/retest/ticketId` + 包装键 `projectId/auto/fromFinding`；未知键/类型错误/ticketId 不一致 → 400 `TICKET_CALLBACK_INVALID`，零远端）；`projectId` 必须等于工单所属项目。
+2. `GET` ticket detail → 项目 allowlist → 非 vuln/chain target 409 `TICKET_TARGET_UNSUPPORTED`；closed → 409 `REPORT_TICKET_INVALID_TRANSITION`。
+3. 提取 `missing[]`：`contentSnapshot.auditItem.missing[]` → 回退 `related.auditItem.missing[]` → 顶层 missing；支持结构化 `{key,label,level,required,hint}` 与 legacy string。
+4. **初测工单**：`auto`/`fromFinding` 或正文无 fields/testCases/evidenceIds 时，按 `vulnhub_submissions.platform_vuln_id == targetId`（同项目）找 mapping → `BuildVulnSubmission` → `BuildTicketCallback`；evidenceIds 取已保存 submission.payload.evidenceIds；body fields 覆盖、testCases 追加去重、evidenceIds 合并。显式提供内容且未开 auto 时不派生，按原文提交。
+5. **复测工单**：绝不注入初测派生字段；`retest` 原样透传（不补 D100 null）。缺 `retest` 且 auto 时用本地最新 `finding_retests` verdict 经 `BuildRetestPayload` 构建（无本地证据 ID 时以 pocCode 承载）。未映射+auto → 409 `TICKET_FINDING_NOT_MAPPED`；无本地复测 → 409 `TICKET_RETEST_NOT_AVAILABLE`。
+6. **本地覆盖门禁**（移植 TSF `EvaluateCallbackCoverage`）：`required:false` 跳过，`true/null` 必补；缺项 → 400 `TICKET_CALLBACK_MISSING`，带顶层 `missing[]` 与 `coverage{ok,requiredCount,covered,missing,skipped}`，**不调用 CallbackTicket（零写）**；无 missing[] 时不做本地门禁，交平台判定。
+7. 调 `CallbackTicket`（`POST /report-tickets/:id/callback`，ticketId=path）；4xx 平台 code/missing/details 透传；401 → 持久化 halt + 502 halted；成功写 `ticket_callback_submitting/submitted`（及失败/拒绝/401 事件），初测 mapping 有 submission/finding 归属，无 mapping 用 `submission_id NULL/finding_id 0`。
+8. 与 TSF 不同：**不自动进入 DSH 会话**（ARTEX 无 DSH 会话体系；以「自动构建 + 本地门禁 + 事件记录 + 回执」对齐可执行部分）；不执行 TSF 的 assignment/mine 过滤。
+
+### 14.2 Chains（7 路由）
+
+`GET /api/vulnhub/chains`；`GET .../{chainId}`；`POST /api/vulnhub/chains`（PushChain，idempotent）；`PATCH .../{chainId}`（仅可更新 name/goal/entryPoint/prerequisites/impact/description/severity/tags/externalId/keyCommand/keyResult/judgmentBasis；status 走专门端点）；`POST .../{chainId}/status`；`POST /api/vulnhub/chains/validate`；`POST /api/exploration/findings/{id}/vulnhub/chain`（要求 finding 已映射，单步 vulnId 强制为 platform vuln；可传 `step` 覆盖）。
+含项目 allowlist/归属、TSF 风格创建/更新预检（400 `CHAIN_ELEMENTS_MISSING` + missing/warnings）、状态枚举、externalId 冲突 409、401 halt。**限制**：`ChainStep` 未含 attackTactic/attackTechnique（显式传入 400 拒绝）；列表始终按项目；`step.evidenceIds` 等由平台裁剪/回执；无本地 chain 表。
+
+### 14.3 Evidences（7 路由）
+
+`GET /api/vulnhub/evidences`；`GET .../{id}`；`GET /api/vulnhub/vulns/{vulnId}/evidences`；`POST /api/vulnhub/evidences`（JSON base64 / `findingId`+`proofIndex` / `evidenceRef`（`finding:<id>`、`proof:<n>`、`traffic:<findingId>:<bindingId>:<request|response>`）→ `UploadEvidence`；15MiB decoded 上限）；`POST .../signed-url`（≤200；路径规范化 + evidenceId 归属 + 根相对 URL 改绝对）；`POST .../attach`（vuln/chain，证据/目标归属且同项目）；`PATCH .../{id}`（仅 caption）。
+401 halt 同其它写路径；删除/unlink 不做（平台要求人工密码确认，token 不可用；不代传密码）。`GET /evidences` 的 `deduplicated` 未透出（SDK UploadEvidence 返回最小视图，回读失败时回退）；evidence-only token 因缺 vuln:read 会在 attach/signed-url id 校验处 403（默认 ARTEX scope 含 vuln:read）。
+
+### 14.4 Bulk / Pull（5 路由）
+
+`GET /api/vulnhub/vulns`（ListVulns；project allowlist；pageSize≤50）；`GET /api/vulnhub/vulns/{vulnId}`（`GetVulnDetail` 校验 project 归属；缺失归属 403 `VULN_PROJECT_UNVERIFIED`）；`POST /api/vulnhub/vulns/bulk-async`（`findingIds[]` 或显式 `vulns[]`；本地 gate/证据上传/阶段守卫/自动 batchKey；全失败 422 `LOCAL_GATE_FAILED` 零远端；部分失败跳过并报告；≤2000 项）；`GET /api/vulnhub/jobs/{jobId}`；`POST .../retry`。
+**限制**：无后台轮询/job 结果回写 `vulnhub_submissions`；bulk 不携带 `X-ARTEX-Verification` 头（平台监控得 unverified/inferred）；bulk 全局事件 `submission_id=0/finding_id=0`（原 finding 时间线不一定展示）；无自动分片（>2000 需调用方分批）。
+
+### 14.5 验证 / 边界
+
+- 新路由总数 **24**（tickets 5 + chains 7 + evidences 7 + bulk/pull 5；均有本地 register 函数，`registerVulnhub` 已接线）；`go build ./...`、`go vet ./client/vulnhub ./server` 通过；`go test ./client/vulnhub -count=1` 全绿；`go test ./server -run 'Vulnhub|...' -count=1` 全绿（含 stage1/2 回归）。
+- 不照搬 TSF 的 DSH 会话/审批/SSE、Insight/Review/AI reproduce；无 ARTEX PG live E2E/前端；回调门禁依赖 ticket detail 的 missing[] 快照（若平台回调实际使用 auditResult 新 missing，而 detail 未同步，平台仍会再拦一次，安全）。

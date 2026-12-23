@@ -48,7 +48,11 @@ type vulnhubRetestError struct {
 	Details        string
 	UpstreamStatus int
 	Halted         bool
-	Err            error
+	// Coverage is the local ticket-callback coverage gate verdict (set only
+	// when the gate ran, before any platform write). Handlers serialize it as
+	// a top-level "coverage" object alongside "missing".
+	Coverage *vulnhub.TicketCallbackCoverage
+	Err      error
 }
 
 func (e *vulnhubRetestError) Error() string {
