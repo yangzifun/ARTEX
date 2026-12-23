@@ -18,6 +18,13 @@ import (
 func (s *Server) registerVulnhub(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/exploration/findings/{id}/vulnhub/submit", s.vulnhubSubmitFinding)
 	mux.HandleFunc("GET /api/exploration/findings/{id}/vulnhub", s.vulnhubFindingState)
+	// M9 retest orchestration + ticket callback (all inherit the same JWT
+	// admin middleware as every other /api/* route).
+	mux.HandleFunc("GET /api/vulnhub/retest/pending", s.vulnhubRetestPending)
+	mux.HandleFunc("GET /api/vulnhub/retest/{vulnId}/snapshot", s.vulnhubRetestSnapshot)
+	mux.HandleFunc("GET /api/vulnhub/retest/{vulnId}/history", s.vulnhubRetestHistory)
+	mux.HandleFunc("POST /api/exploration/findings/{id}/vulnhub/retest", s.vulnhubRetestFinding)
+	mux.HandleFunc("POST /api/exploration/findings/{id}/vulnhub/ticket-callback", s.vulnhubTicketCallback)
 	mux.HandleFunc("GET /api/vulnhub/status", s.vulnhubStatus)
 	mux.HandleFunc("POST /api/vulnhub/test", s.vulnhubTest)
 	mux.HandleFunc("POST /api/vulnhub/halt/clear", s.vulnhubClearHalt)
@@ -138,8 +145,12 @@ func (s *Server) vulnhubStatus(w http.ResponseWriter, r *http.Request) {
 	resp["auto_submit"] = cfg.AutoSubmit
 	resp["block_new_in_retest"] = cfg.BlockNewInRetestEnabled()
 	resp["bulk_async"] = cfg.BulkAsyncEnabled()
+	resp["scope_guard_enabled"] = cfg.ScopeGuardEnabled()
 	resp["timeout_seconds"] = cfg.TimeoutSeconds
 	resp["configured"] = cfgErr == nil && cfg.Configured()
+	for k, v := range s.vulnhubRuntimeStatus() {
+		resp[k] = v
+	}
 	if cfgErr != nil {
 		resp["config_error"] = cfgErr.Error()
 	}

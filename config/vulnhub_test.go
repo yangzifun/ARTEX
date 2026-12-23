@@ -10,7 +10,8 @@ import (
 var allVulnhubEnv = []string{
 	EnvVulnhubBaseURL, EnvVulnhubAPIKey, EnvVulnhubProjectIDs,
 	EnvVulnhubDefaultProject, EnvVulnhubInstanceID, EnvVulnhubAutoSubmit,
-	EnvVulnhubBlockNewInRetest, EnvVulnhubBulkAsync, EnvVulnhubTimeoutSeconds,
+	EnvVulnhubBlockNewInRetest, EnvVulnhubBulkAsync, EnvVulnhubScopeGuard,
+	EnvVulnhubTimeoutSeconds,
 	EnvVulnhubAuthHeader,
 }
 
@@ -151,5 +152,80 @@ func TestMaskedAPIKeyShort(t *testing.T) {
 	}
 	if got := (Vulnhub{}).MaskedAPIKey(); got != "" {
 		t.Fatalf("empty mask = %q", got)
+	}
+}
+
+func TestVulnhubScopeGuardDefaultAndExplicit(t *testing.T) {
+	// Default: on when projectIds is non-empty, off when no project is authorized.
+	if !(Vulnhub{ProjectIDs: []string{"p1"}}).ScopeGuardEnabled() {
+		t.Fatal("default should enable scope guard when projectIds is non-empty")
+	}
+	if (Vulnhub{}).ScopeGuardEnabled() {
+		t.Fatal("default should disable scope guard without projectIds")
+	}
+	off, on := false, true
+	if (Vulnhub{ProjectIDs: []string{"p1"}, ScopeGuard: &off}).ScopeGuardEnabled() {
+		t.Fatal("explicit scopeGuard=false must win over projectIds default")
+	}
+	if !(Vulnhub{ScopeGuard: &on}).ScopeGuardEnabled() {
+		t.Fatal("explicit scopeGuard=true must enable the guard")
+	}
+	if (Vulnhub{ProjectIDs: []string{"p1"}, ScopeGuard: &on}).ScopeGuardEnabled() != true {
+		t.Fatal("explicit scopeGuard=true with projectIds must stay enabled")
+	}
+}
+
+func TestLoadVulnhubScopeGuardFromFile(t *testing.T) {
+	clearVulnhubEnv(t)
+	writeVulnhubConfig(t, `{"vulnhub":{"baseUrl":"https://vh.example","apiKey":"k","projectIds":["p1"],"scopeGuard":false}}`)
+	v, err := LoadVulnhub()
+	if err != nil {
+		t.Fatalf("LoadVulnhub: %v", err)
+	}
+	if v.ScopeGuard == nil || *v.ScopeGuard {
+		t.Fatalf("scopeGuard = %v, want explicit false", v.ScopeGuard)
+	}
+	if v.ScopeGuardEnabled() {
+		t.Fatal("scopeGuard:false in config must disable the guard")
+	}
+
+	clearVulnhubEnv(t)
+	writeVulnhubConfig(t, `{"vulnhub":{"baseUrl":"https://vh.example","apiKey":"k","projectIds":["p1"]}}`)
+	v, err = LoadVulnhub()
+	if err != nil {
+		t.Fatalf("LoadVulnhub: %v", err)
+	}
+	if v.ScopeGuard != nil {
+		t.Fatalf("unset scopeGuard should remain nil, got %v", *v.ScopeGuard)
+	}
+	if !v.ScopeGuardEnabled() {
+		t.Fatal("unset scopeGuard must default to enabled when projectIds is non-empty")
+	}
+}
+
+func TestLoadVulnhubScopeGuardEnvOverride(t *testing.T) {
+	clearVulnhubEnv(t)
+	writeVulnhubConfig(t, `{"vulnhub":{"baseUrl":"https://vh.example","apiKey":"k","projectIds":["p1"],"scopeGuard":true}}`)
+	t.Setenv(EnvVulnhubScopeGuard, "0")
+	v, err := LoadVulnhub()
+	if err != nil {
+		t.Fatalf("LoadVulnhub: %v", err)
+	}
+	if v.ScopeGuardEnabled() {
+		t.Fatal("ARTEX_VULNHUB_SCOPE_GUARD=0 must override config true")
+	}
+
+	t.Setenv(EnvVulnhubScopeGuard, "true")
+	v, err = LoadVulnhub()
+	if err != nil {
+		t.Fatalf("LoadVulnhub: %v", err)
+	}
+	if !v.ScopeGuardEnabled() {
+		t.Fatal("ARTEX_VULNHUB_SCOPE_GUARD=true must enable the guard")
+	}
+
+	t.Setenv(EnvVulnhubScopeGuard, "maybe")
+	if _, err := LoadVulnhub(); err == nil || !strings.Contains(err.Error(), EnvVulnhubScopeGuard) {
+		t.Fatalf("invalid scope guard env err = %v", err)
 	}
 }

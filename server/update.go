@@ -8,7 +8,7 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"path/filepath"
+	"path"
 	"runtime"
 	"strings"
 	"sync"
@@ -207,16 +207,22 @@ func (h *updateHub) subscribe() (<-chan updateProgress, func()) {
 
 // detectDeployDir 从 ARTEX_HOST_DATA_DIR（标准部署为 <deploy_dir>/data）推导宿主机部署目录。
 // 仅在路径为绝对路径、非示例占位值且末级目录名为 data 时返回其父目录，避免误报。
+//
+// Docker compose 传入的是宿主机的 POSIX 路径；这里统一按斜杠路径解析，
+// 这样开发机在 Windows 上跑单测（filepath.IsAbs("/opt/ARTEX/data") 为 false）
+// 也能与 Linux 行为一致，同时兼容 Windows 盘符路径。
 func detectDeployDir(hostDataDir string) string {
 	raw := strings.TrimSpace(hostDataDir)
 	if raw == "" {
 		return ""
 	}
-	clean := filepath.Clean(raw)
-	if !filepath.IsAbs(clean) || clean == "/path/to/ARTEX/data" || filepath.Base(clean) != "data" {
+	clean := path.Clean(strings.ReplaceAll(raw, `\`, "/"))
+	absolute := strings.HasPrefix(clean, "/") ||
+		(len(clean) >= 3 && clean[1] == ':' && clean[2] == '/')
+	if !absolute || clean == "/path/to/ARTEX/data" || path.Base(clean) != "data" {
 		return ""
 	}
-	dir := filepath.Dir(clean)
+	dir := path.Dir(clean)
 	if dir == "" || dir == "/" || dir == "." {
 		return ""
 	}
@@ -230,6 +236,10 @@ func detectDeployDir(hostDataDir string) string {
 // 的情况很常见（服务器在内网、或代理只配在浏览器上），那时点更新必然失败，
 // 不如在检查这一步就如实报错。
 func (s *Server) updateCheck(w http.ResponseWriter, r *http.Request) {
+	if selfUpdateDisabled() {
+		s.updateCheckDisabled(w)
+		return
+	}
 	current := BuildVersion
 	mode := "binary"
 	if selfupdate.InDocker() {
@@ -301,6 +311,10 @@ func (s *Server) updateCheck(w http.ResponseWriter, r *http.Request) {
 // 立刻返回 202，实际工作在后台 goroutine 上跑：整包下载可能要几分钟，
 // 挂在请求上会被反代超时掐断。进度走 /api/update/stream。
 func (s *Server) updateApply(w http.ResponseWriter, r *http.Request) {
+	if selfUpdateDisabled() {
+		writeSelfUpdateDisabled(w)
+		return
+	}
 	current := BuildVersion
 
 	// 走缓存：确保装上的就是用户在界面上看到并确认的那个版本。
@@ -352,6 +366,10 @@ func (s *Server) updateApply(w http.ResponseWriter, r *http.Request) {
 
 // updateRollback 主动退回上一版本（换装前备份的 artex.old）。
 func (s *Server) updateRollback(w http.ResponseWriter, r *http.Request) {
+	if selfUpdateDisabled() {
+		writeSelfUpdateDisabled(w)
+		return
+	}
 	if _, running := updHub.snapshot(); running {
 		writeErr(w, 409, "更新正在进行中，无法回滚")
 		return
@@ -370,6 +388,10 @@ func (s *Server) updateRollback(w http.ResponseWriter, r *http.Request) {
 
 // updateStream 以 SSE 推送更新进度。
 func (s *Server) updateStream(w http.ResponseWriter, r *http.Request) {
+	if selfUpdateDisabled() {
+		writeSelfUpdateDisabled(w)
+		return
+	}
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeErr(w, 500, "streaming unsupported")

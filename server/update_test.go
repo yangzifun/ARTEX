@@ -209,6 +209,8 @@ func TestDetectDeployDir(t *testing.T) {
 		{"/opt/artex/custom", ""},
 		{"/opt/ARTEX/data", "/opt/ARTEX"},
 		{" /srv/artex/data/ ", "/srv/artex"},
+		{`C:\opt\ARTEX\data`, "C:/opt/ARTEX"},
+		{"C:/opt/ARTEX/data/", "C:/opt/ARTEX"},
 	}
 	for _, tc := range cases {
 		if got := detectDeployDir(tc.in); got != tc.want {

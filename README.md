@@ -21,6 +21,16 @@ AI 自主渗透测试系统（Go 后端 + Next.js 前端）
 > **链式反应「开源守护计划」**：免费为开源基础设施项目提供价值 3 万元/月的 CYBER AI 安全检测额度（赠送 3 个月），并由专业团队协助修复，零门槛服务开源社区。
 > 链接：[chainreactors.ai/guardian](https://www.chainreactors.ai/guardian/)
 
+## 峰巢（VulnHub）二开：受管构建、部署与合规
+
+> 本节对应 VulnHub 定制/受管部署；通用上游功能说明仍适用。**上游 README 的「仅限个人学习/本地验证」使用声明比本项目的「仅限授权测试」更严格，二者冲突以更严格者为准，详见合规文档。**
+
+- **实现与接口**：`client/vulnhub` SDK、`config.Vulnhub`、初测提交/门禁/复测/工单/心跳等见 [docs/VULNHUB-CLIENT.md](docs/VULNHUB-CLIENT.md) 与 [CHANGELOG.md](CHANGELOG.md)。
+- **受管构建**（钉版 Go、GOPROXY 兜底、内嵌前端、Linux/Windows amd64、ZIP + `SHA256SUMS`）：`ARTEX_BUILD_VERSION=0.3.43-vulnhub.1 bash scripts/build-vulnhub.sh`（Windows 可用 `scripts/build-vulnhub.ps1`；需 `go.mod` 钉版 Go，当前 1.26.10；非钉版默认失败，仅本地验证可 `ARTEX_ALLOW_GO_MISMATCH=1` 或 `GOTOOLCHAIN=go1.26.10`）。产物在 `dist/vulnhub/`，详见 [docs/VULNHUB-DEPLOYMENT.md](docs/VULNHUB-DEPLOYMENT.md) §4。
+- **自更新禁用**：ZIP 内 `start-vulnhub.sh/.bat` 固定 `ARTEX_SELFUPDATE_DISABLED=1`；`/api/update/check` 返回 `disabled:true`，apply/rollback/stream/settings 写入返回 403，且不访问 GitHub/不换装。**受管实例请用发布包升级，不要使用下文「更新升级」的页面一键更新或上游 `update.sh`。**
+- **部署基线**：独立 PostgreSQL + `data/`；8787/8788 仅回环/内网 + TLS 反代；Yakit MCP（11432）仅内网；推荐 Linux + Docker 沙箱。拓扑、配置、备份/升级/回滚与验收清单见 [docs/VULNHUB-DEPLOYMENT.md](docs/VULNHUB-DEPLOYMENT.md)。
+- **许可与合规**：AGPL-3.0。修改版通过网络提供服务须按 §13 显著提供对应源码；当前 UI 无内建源码链接，部署侧须在用户入口补齐（模板/清单见 [docs/VULNHUB-COMPLIANCE.md](docs/VULNHUB-COMPLIANCE.md) 与 [NOTICE-VULNHUB.md](NOTICE-VULNHUB.md)）。**仅限授权测试**；真实线上测试、生产或商业/闭源使用前请法务确认并视需要取得上游商业许可（本说明不构成法律意见）。
+
 ## 截图预览
 
 > 完整交互见[在线 Demo](https://artex-demo-ruoji6.vercel.app/)。
@@ -190,6 +200,8 @@ CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
 # 产物：dist/artex-0.3.3-*.zip
 ```
 
+> 峰巢 VulnHub 受管构建请使用 `scripts/build-vulnhub.sh`（钉版 Go、关闭自更新、生成 `SHA256SUMS`），见 [docs/VULNHUB-DEPLOYMENT.md](docs/VULNHUB-DEPLOYMENT.md) §4；`build.sh` 保留为上游通用构建入口。
+
 UPX 自解压二进制可能与部分 Linux 内核、虚拟化环境或安全策略不兼容，因此默认不启用。可用 `ARTEX_TARGETS` 自定义目标；确认目标运行环境兼容时，可显式传入 `--upx` 进一步缩小二进制：
 
 ```bash
@@ -212,6 +224,8 @@ ARTEX_TARGETS=linux/amd64,windows/amd64 ./build.sh --release
 - 恢复期间需在数据目录所在磁盘额外预留约一份**未压缩备份包**大小的临时空间（解包后的数据库文本与文件）；若前面有 Nginx 反向代理，请按下方反代示例为 `/api/system/backup/` 放宽 `client_max_body_size` 并关闭 `proxy_request_buffering`。
 
 ## 更新升级
+
+> **VulnHub 受管构建提示**：由 `scripts/build-vulnhub.sh` 构建的实例默认禁用内置自更新（`ARTEX_SELFUPDATE_DISABLED=1`）：版本页检查返回 `disabled:true`，apply/rollback/settings 写入返回 403，不会访问 GitHub。请按 [docs/VULNHUB-DEPLOYMENT.md](docs/VULNHUB-DEPLOYMENT.md) §9 用经校验的发布包升级/回滚，**不要使用本节页面一键更新或上游 `update.sh`**。以下为保留的上游说明。
 
 > 升级只换程序、不动数据：Postgres 数据卷 `pgdata`、`./data`（jwt.key / SQLite 等）、`./skills` 都会保留。**数据库迁移无需手动执行**——`artex` 每次启动会幂等重跑 `schema.sql`（含 `ADD COLUMN` / `CREATE INDEX IF NOT EXISTS`），即“重启即迁移”。升级前仍建议先备份 `./data` 与数据库。
 

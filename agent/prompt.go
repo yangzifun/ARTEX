@@ -12,6 +12,12 @@ import (
 // behavior is identical until a user edits a prompt in the UI.
 var PromptOverride func(agentKey string) (string, bool)
 
+// PromptAddendum, if set, returns a code-owned operational addendum appended
+// after the editable prompt and the compliance/OPSEC tails. The server wires it
+// to the VulnHub client口径 so it survives prompt edits and custom agents.
+// Nil/empty leaves upstream behavior unchanged.
+var PromptAddendum func(agentKey string) string
+
 // prohibitedTargetsPromptBlock is a code-owned, non-editable compliance red line
 // appended unconditionally inside renderSystem for every agent role (planner,
 // worker, mainagent, goals, and all chat/custom agents). Keeping it in code
@@ -84,6 +90,11 @@ func renderSystem(agentKey, def string, vars any) string {
 	out += "\n\n" + prohibitedTargetsPromptBlock
 	if OpsecEnabled != nil && OpsecEnabled() {
 		out += "\n\n" + opsecPromptBlock
+	}
+	if PromptAddendum != nil {
+		if extra := PromptAddendum(agentKey); extra != "" {
+			out += "\n\n" + extra
+		}
 	}
 	return out
 }

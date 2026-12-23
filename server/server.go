@@ -335,7 +335,10 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		s.seedCredentialProcessor()
 		go s.runCredentialProcessor()
 	}
-	s.wireInterceptReviewer() // LLM 兜底审批:未命中拦截规则的命令交给模型判定
+	s.wireInterceptReviewer()  // LLM 兜底审批:未命中拦截规则的命令交给模型判定
+	s.wireVulnhubPrompt()      // 峰巢独立客户端口径（未配置 vulnHub 时 no-op）
+	s.startVulnhubHeartbeat()  // M5: ARTEX 中心心跳（未配置 vulnhub 时 no-op，非阻塞）
+	s.startVulnhubScope(s.ctx) // M4: 项目范围硬守卫（未配置/关闭时 no-op；fail-closed）
 	return s
 }
 
@@ -359,6 +362,7 @@ func (s *Server) Close() {
 		}
 	}
 }
+
 // Restored deadline and worker loops must inherit the same context as new tasks,
 // including the side-question checkpoint publisher installed during startup.
 func (s *Server) restoreTaskRuntimes() {
@@ -1242,6 +1246,7 @@ func (s *Server) Handler() http.Handler {
 	top.Handle("/", s.requireBasicAuth(root))
 	return s.blockSandboxAdminAccess(top)
 }
+
 // --- handlers ---
 
 // health requires the optional Basic Auth gate but no admin JWT, and exposes no application fingerprints.
@@ -2058,7 +2063,7 @@ type createTaskReq struct {
 	WorkerCount          int              `json:"worker_count,omitempty"`     // 本任务 Worker 数;0/省略=用全局默认;上限50
 	// InterceptRules 任务级资产拦截/允许规则(创建时录入,存 task_intercept_rules,不进全局表)。
 	InterceptRules []taskInterceptRuleReq `json:"intercept_rules,omitempty"`
-	ProxyRoute *ProxyRouteInput `json:"proxy_route,omitempty"` // 任务容器出口代理配置(inherit/direct/pool/proxy)
+	ProxyRoute     *ProxyRouteInput       `json:"proxy_route,omitempty"` // 任务容器出口代理配置(inherit/direct/pool/proxy)
 }
 
 // taskCreateError is a rejected task creation: an HTTP-style status plus a
@@ -4114,14 +4119,14 @@ func (s *Server) getTraffic(w http.ResponseWriter, r *http.Request) {
 		count = matched
 	}
 	writeJSON(w, 200, map[string]any{
-		"enabled":   s.m.TrafficEnabled(), // reflect the capture toggle
+		"enabled":             s.m.TrafficEnabled(), // reflect the capture toggle
 		"store_error_traffic": s.storeErrorTrafficEnabled(),
-		"proxy":     s.m.ProxyAddr(),
-		"count":     count,   // total recorded (unfiltered)
-		"total":     matched, // rows matching the current filter (for pagination)
-		"page":      page,
-		"size":      size,
-		"exchanges": trafficDTOs(ex),
+		"proxy":               s.m.ProxyAddr(),
+		"count":               count,   // total recorded (unfiltered)
+		"total":               matched, // rows matching the current filter (for pagination)
+		"page":                page,
+		"size":                size,
+		"exchanges":           trafficDTOs(ex),
 	})
 }
 

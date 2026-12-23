@@ -239,7 +239,7 @@ func TestUploadEvidenceJSONBase64(t *testing.T) {
 	}
 }
 
-func TestProjectPhaseAndHeartbeat(t *testing.T) {
+func TestProjectPhase(t *testing.T) {
 	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v1/projects/p1" {
 			_, _ = w.Write([]byte(`{"id":"p1","name":"demo","status":"retest"}`))
@@ -247,9 +247,145 @@ func TestProjectPhaseAndHeartbeat(t *testing.T) {
 		}
 		t.Errorf("unexpected path %s", r.URL.Path)
 	})
-	p, err := c.Heartbeat(context.Background(), "p1")
+	p, err := c.GetProject(context.Background(), "p1")
 	if err != nil || p.Phase() != "retest" {
 		t.Fatalf("project = %+v err=%v", p, err)
+	}
+}
+
+// TestHeartbeatPathBodyAndResponse pins the v1.44 platform contract:
+// POST /api/v1/artex/heartbeat with {version?, egressIp?} and
+// {ok, clientId, clientName, serverTime} in the response.
+func TestHeartbeatPathBodyAndResponse(t *testing.T) {
+	var gotMethod, gotPath, gotQuery, gotToken, gotAuth, gotVerif, gotCT string
+	var rawBody []byte
+	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		gotMethod, gotPath, gotQuery = r.Method, r.URL.Path, r.URL.RawQuery
+		gotToken = r.Header.Get("x-api-token")
+		gotAuth = r.Header.Get("Authorization")
+		gotVerif = r.Header.Get("X-ARTEX-Verification")
+		gotCT = r.Header.Get("Content-Type")
+		rawBody, _ = ioReadAll(r)
+		_, _ = w.Write([]byte(`{"ok":true,"clientId":"c-1","clientName":"artex-prod","serverTime":"2026-12-23T10:00:00.000Z"}`))
+	})
+	res, err := c.Heartbeat(context.Background(), " 0.3.43-vulnhub ", " 203.0.113.9 ")
+	if err != nil {
+		t.Fatalf("Heartbeat: %v", err)
+	}
+	if gotMethod != http.MethodPost || gotPath != "/api/v1/artex/heartbeat" || gotQuery != "" {
+		t.Fatalf("heartbeat request = %s %s?%s, want POST /api/v1/artex/heartbeat", gotMethod, gotPath, gotQuery)
+	}
+	if gotToken != "vh_artex_secret_value" || gotAuth != "" {
+		t.Fatalf("auth headers token=%q authorization=%q", gotToken, gotAuth)
+	}
+	if gotVerif != "" {
+		t.Fatalf("heartbeat must not send X-ARTEX-Verification, got %q", gotVerif)
+	}
+	if !strings.Contains(gotCT, "application/json") {
+		t.Fatalf("Content-Type = %q", gotCT)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rawBody, &body); err != nil {
+		t.Fatalf("heartbeat body %q: %v", rawBody, err)
+	}
+	if len(body) != 2 || body["version"] != "0.3.43-vulnhub" || body["egressIp"] != "203.0.113.9" {
+		t.Fatalf("heartbeat body = %v, want only trimmed version+egressIp", body)
+	}
+	if !res.OK || res.ClientID != "c-1" || res.ClientName != "artex-prod" || res.ServerTime != "2026-12-23T10:00:00.000Z" {
+		t.Fatalf("heartbeat result = %+v", res)
+	}
+}
+
+func TestHeartbeatOmitsEmptyOptionalFields(t *testing.T) {
+	var body map[string]any
+	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/artex/heartbeat" {
+			t.Errorf("path = %s", r.URL.Path)
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		_, _ = w.Write([]byte(`{"ok":true,"clientId":"c-1","clientName":"artex-prod","serverTime":"t"}`))
+	})
+	if _, err := c.Heartbeat(context.Background(), "   ", ""); err != nil {
+		t.Fatalf("Heartbeat: %v", err)
+	}
+	if len(body) != 0 {
+		t.Fatalf("empty optional fields should be omitted, body = %v", body)
+	}
+}
+
+func TestHeartbeatNoRetryOn401RevokedOrExpired(t *testing.T) {
+	for _, code := range []string{"ARTEX_KEY_REVOKED", "ARTEX_KEY_EXPIRED"} {
+		t.Run(code, func(t *testing.T) {
+			var calls atomic.Int32
+			c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				w.WriteHeader(http.StatusUnauthorized)
+				// The message deliberately echoes the key: the client must redact it.
+				_, _ = w.Write([]byte(`{"code":"` + code + `","message":"key vh_artex_secret_value rejected"}`))
+			}, func(o *Options) { o.MaxRetries = 3 })
+			res, err := c.Heartbeat(context.Background(), "v1", "")
+			if err == nil || res != nil {
+				t.Fatalf("heartbeat = %+v err=%v, want 401 error", res, err)
+			}
+			if calls.Load() != 1 {
+				t.Fatalf("401 retried: calls = %d, want 1", calls.Load())
+			}
+			if !IsStatus(err, http.StatusUnauthorized) || CodeOf(err) != code || !IsRevoked(err) {
+				t.Fatalf("err = %v status=%v code=%q revoked=%v", err, IsStatus(err, http.StatusUnauthorized), CodeOf(err), IsRevoked(err))
+			}
+			if strings.Contains(err.Error(), "vh_artex_secret_value") {
+				t.Fatal("API key leaked in heartbeat error")
+			}
+		})
+	}
+}
+
+func TestHeartbeatRetries5xxThenSucceeds(t *testing.T) {
+	var calls atomic.Int32
+	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"code":"TEMP","message":"try later"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"clientId":"c-1","clientName":"artex-prod","serverTime":"t"}`))
+	}, func(o *Options) { o.MaxRetries = 2 })
+	res, err := c.Heartbeat(context.Background(), "v1", "")
+	if err != nil || res == nil || res.ClientID != "c-1" {
+		t.Fatalf("heartbeat = %+v err=%v", res, err)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("calls = %d, want 2 (one 503 retry)", calls.Load())
+	}
+}
+
+func TestHeartbeatClientErrorNotRetried(t *testing.T) {
+	var calls atomic.Int32
+	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"code":"VALIDATION_FAILED","message":"version 过长"}`))
+	}, func(o *Options) { o.MaxRetries = 3 })
+	if _, err := c.Heartbeat(context.Background(), strings.Repeat("v", 100), ""); err == nil || CodeOf(err) != "VALIDATION_FAILED" {
+		t.Fatalf("err = %v", err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("400 retried: calls = %d, want 1", calls.Load())
+	}
+}
+
+func TestHeartbeatNotAcknowledgedAndMalformed(t *testing.T) {
+	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"ok":false}`))
+	})
+	if _, err := c.Heartbeat(context.Background(), "v1", ""); err == nil || !strings.Contains(err.Error(), "not acknowledged") {
+		t.Fatalf("ok=false err = %v", err)
+	}
+	c2, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`<html>gateway</html>`))
+	})
+	if _, err := c2.Heartbeat(context.Background(), "v1", ""); err == nil {
+		t.Fatal("malformed 200 body must be an error")
 	}
 }
 

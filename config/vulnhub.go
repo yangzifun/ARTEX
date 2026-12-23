@@ -27,10 +27,16 @@ type Vulnhub struct {
 	// phase, a finding without an existing platform mapping is rejected
 	// locally (RETEST_NEW_VULN_FORBIDDEN). Existing mapped submissions remain
 	// eligible for supplementation.
-	BlockNewInRetest *bool  `json:"blockNewInRetest,omitempty"`
-	BulkAsync        *bool  `json:"bulkAsync,omitempty"`
-	TimeoutSeconds   int    `json:"timeoutSeconds,omitempty"`
-	AuthHeader       string `json:"authHeader,omitempty"`
+	BlockNewInRetest *bool `json:"blockNewInRetest,omitempty"`
+	BulkAsync        *bool `json:"bulkAsync,omitempty"`
+	// ScopeGuard enables the M4 project-target hard guard: tool calls that
+	// target network resources outside the authorized VulnHub projects are
+	// blocked locally with ARTEX_PROJECT_DENIED before any request is made.
+	// Nil means "default": enabled when projectIds is non-empty. Set false to
+	// explicitly opt out (or ARTEX_VULNHUB_SCOPE_GUARD=0).
+	ScopeGuard     *bool  `json:"scopeGuard,omitempty"`
+	TimeoutSeconds int    `json:"timeoutSeconds,omitempty"`
+	AuthHeader     string `json:"authHeader,omitempty"`
 }
 
 const (
@@ -42,6 +48,7 @@ const (
 	EnvVulnhubAutoSubmit       = "ARTEX_VULNHUB_AUTO_SUBMIT"
 	EnvVulnhubBlockNewInRetest = "ARTEX_VULNHUB_BLOCK_NEW_IN_RETEST"
 	EnvVulnhubBulkAsync        = "ARTEX_VULNHUB_BULK_ASYNC"
+	EnvVulnhubScopeGuard       = "ARTEX_VULNHUB_SCOPE_GUARD"
 	EnvVulnhubTimeoutSeconds   = "ARTEX_VULNHUB_TIMEOUT_SECONDS"
 	EnvVulnhubAuthHeader       = "ARTEX_VULNHUB_AUTH_HEADER"
 )
@@ -63,6 +70,17 @@ func (v Vulnhub) BlockNewInRetestEnabled() bool {
 // larger batches. It defaults to false; single submission is the P0 path.
 func (v Vulnhub) BulkAsyncEnabled() bool {
 	return v.BulkAsync != nil && *v.BulkAsync
+}
+
+// ScopeGuardEnabled reports whether the M4 project target scope hard guard is
+// enabled. The default is true whenever at least one projectId is configured;
+// an explicit scopeGuard value (file or ARTEX_VULNHUB_SCOPE_GUARD) wins,
+// including an explicit false.
+func (v Vulnhub) ScopeGuardEnabled() bool {
+	if v.ScopeGuard != nil {
+		return *v.ScopeGuard
+	}
+	return len(v.ProjectIDs) > 0
 }
 
 // MaskedAPIKey returns a display-safe hint (last 4 characters).
@@ -120,6 +138,13 @@ func LoadVulnhub() (Vulnhub, error) {
 			return Vulnhub{}, fmt.Errorf("config: %s: %w", EnvVulnhubBulkAsync, err)
 		}
 		v.BulkAsync = &b
+	}
+	if s, ok := os.LookupEnv(EnvVulnhubScopeGuard); ok && strings.TrimSpace(s) != "" {
+		b, err := parseEnvBool(s)
+		if err != nil {
+			return Vulnhub{}, fmt.Errorf("config: %s: %w", EnvVulnhubScopeGuard, err)
+		}
+		v.ScopeGuard = &b
 	}
 	if s, ok := os.LookupEnv(EnvVulnhubTimeoutSeconds); ok && strings.TrimSpace(s) != "" {
 		n, err := strconv.Atoi(strings.TrimSpace(s))

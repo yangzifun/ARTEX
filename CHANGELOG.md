@@ -12,6 +12,25 @@
 - 新增运行时路由：`POST /api/exploration/findings/{id}/vulnhub/submit`、`GET .../vulnhub`、`GET /api/vulnhub/status`、`POST /api/vulnhub/test`、`POST /api/vulnhub/halt/clear`；`update_finding_report` 后自动重试、`FindingRecorder` 包装自动档。
 - 说明与边界：`docs/VULNHUB-CLIENT.md`。初测提交闭环已接全；retest / chain / bulk / callback 为 SDK + 纯函数，内核 HTTP 入口待后续阶段。
 
+### 受管构建、自更新禁用与部署合规（R0 / R6）
+
+- 新增 `scripts/build-vulnhub.sh`（及 PowerShell 薄封装 `scripts/build-vulnhub.ps1`）：从 `go.mod` 读取钉版 Go 并在工具链不匹配时默认失败（更旧永远拒绝；`ARTEX_ALLOW_GO_MISMATCH=1` 仅放行更新版本做本地验证；默认 `GOTOOLCHAIN=local`）；`GOPROXY` 可用环境变量覆盖；`npm ci` 可选 + `NEXT_EXPORT=1 npx next build` → 同步 `server/webui/dist`；`-tags embedui -trimpath` 构建 linux/amd64 与 windows/amd64，注入 `main.version` 与 `server.VulnhubVersion`（符号存在时）；打包 ZIP（`start-vulnhub.sh/.bat`、`config.example.json`、`skills/`、docs、`LICENSE`、`NOTICE-VULNHUB.md`），输出 `SHA256SUMS` 与 `BUILD-INFO.txt`。
+- 新增 `ARTEX_SELFUPDATE_DISABLED`（`1/true/yes/on`）受管自更新禁用：`selfupdate` 包短路 `Bootstrap`/`Settle`/`Stage`/`Rollback`/`FetchLatest`/`HasBackup`；`GET /api/update/check` 返回 `200 {disabled:true,has_update:false,boot_notice:…}`；`POST /api/update/apply|rollback`、`GET /api/update/stream`、`PUT /api/update/settings` 返回 `403 {disabled:true,error:…}`；`GET /api/update/settings` 返回 `{proxy:"",disabled:true}`；全部不访问 GitHub、不写库、不换装、不重启。受管 ZIP 的 `start-vulnhub.*` 固定该变量为 `1`。
+- 新增单元测试 `server/update_disabled_test.go`、`selfupdate/disabled_test.go`，并修正 `detectDeployDir` 在 Windows 上对 POSIX 部署路径的判定（原有 `TestDetectDeployDir` 在 Windows 失败）。
+- 新增 `docs/VULNHUB-DEPLOYMENT.md`（Linux/systemd + Docker 沙箱拓扑、8787/8788 回环/内网 + TLS 反代、独立 PostgreSQL/data、配置/服务密钥/心跳/Yakit MCP、备份升级回滚、自更新禁用语义、受管构建、验收清单）、`docs/VULNHUB-COMPLIANCE.md` 与 `NOTICE-VULNHUB.md`（AGPL-3.0 §13 网络源码提供、上游归属 v0.3.43、修改声明、仅授权测试与上游更严格声明的冲突提示、商标注意、非法律意见）；README 增加受管构建/部署/合规入口与自更新提示。
+- 已知限制：前端未改（无 `disabled` 字段/内建源码链接；版本页仍显示更新代理输入框与上游说明，保存会 403）；Docker Compose 须通过 override 注入 `ARTEX_SELFUPDATE_DISABLED=1` 并收紧端口；`server.New` 心跳生命周期接线与 M4/M6/M9 能力见其它变更项与验收记录。
+
+### 峰巢二开第二阶段：心跳注册 / 项目范围硬守卫 / 复测与工单回调编排 / 提示词口径
+
+- **M5 心跳注册**：`client/vulnhub.Heartbeat` 改为 `POST /artex/heartbeat`（`{version?, egressIp?}`，返回 `ok/clientId/clientName/serverTime`，401 不重试、429/5xx 重试）；`server/vulnhub_heartbeat.go` 在 `server.New` 启动后立即/每 60s 定期心跳（`ARTEX_VULNHUB_HEARTBEAT_SECONDS` 可调、退避上限 10min；`ARTEX_VULNHUB_EGRESS_IP` 可选）。401 revoked/expired 持久化 `vulnhub_halt` 并停止循环；403 停循环不写 halt；成功清除更早的旧 halt。`GET /api/vulnhub/status` 增加 `heartbeat` 状态快照。
+- **M4 项目范围硬守卫（RoE）**：`guard/roe.go` 支持域名（apex+子域）、`*.` 子域通配、IP/CIDR；`Guard.preToolUse` 在 intercept 前拦截越权目标，返回含 `ARTEX_PROJECT_DENIED` 的平台管控消息且零远端请求。提取覆盖 `mcp__*`、WebFetch、deepseek_fetch 的 URL/`Host:`/`:authority`/网络字段，以及 Bash/shell 的 URL/IP/CIDR/Host 与 curl/nmap/httpx 等常见命令目标；loopback 始终放行；无法推断目标时不拦（限制见文档）。
+- **范围来源与配置**：`client/vulnhub.ListProjectTargets/ListAssets/LoadProjectScope` 从已授权峰巢项目拉取 targets（ip/cidr/domain）+ assets；`server/vulnhub_scope.go` 启动时先装 fail-closed 空策略，异步加载后每 5 分钟刷新（`ARTEX_VULNHUB_SCOPE_REFRESH_SECONDS`），失败保留旧策略；空范围 = 拒绝所有非本地目标。新增 `vulnhub.scopeGuard`（默认 true 当配置 projectIds）与 `ARTEX_VULNHUB_SCOPE_GUARD`；`GET /api/vulnhub/status` 暴露 `scope_guard`/`scope_guard_enabled`。
+- **M9 复测与补料编排**：新增 5 个 JWT 保护端点：`GET /api/vulnhub/retest/pending`、`GET /api/vulnhub/retest/{vulnId}/snapshot`、`GET /api/vulnhub/retest/{vulnId}/history`、`POST /api/exploration/findings/{id}/vulnhub/retest`、`POST /api/exploration/findings/{id}/vulnhub/ticket-callback`。要求 finding 已有平台映射且 vulnId 一致；本地 D100 gate 不通过 422 零远端写；401 持久化 halt；错误码/缺项透传；事件落 `vulnhub_submission_events`。`PushRetestInput` 增 `retesterId/retestDate`；`TicketCallbackInput.Retest` 改为 `json.RawMessage` 以支持平台部分对象（避免合成 null 触发 400）。
+- **M7 提示词口径**：`agent.PromptAddendum` 代码内置峰巢口径（初测 10 要素/类型主证明、verification 四态、复测 D26、证据/工单补料、401/403 停止报告、密钥不外泄），由 `server.New` 在 vulnhub 配置时挂载，DB 提示词编辑无法移除；上游提示词本已中文，未做逐字改写。
+- **M10 报告映射**：新增 `docs/VULNHUB-REPORT-MAPPING.md`（字段映射、报告布局、D100/证据角色、边界）；实现仍以 `client/vulnhub/mapping.go` 为准。
+- **测试**：新增 `guard/roe_test.go`、`client/vulnhub/scope_test.go`、`heartbeat_test.go`、`ticket_callback_test.go`、`server/vulnhub_{heartbeat,scope,retest,prompt}_test.go`、`server/update_disabled_test.go`、`selfupdate/disabled_test.go`；`go build ./...`、`go vet` 通过；新增测试全绿（见验收记录）。
+- **未完成**：M6 Yakit 真实截图（本机 11432 Yakit MCP 无 screenshot 工具、`-t screenshot` 实例返回 Tools not supported）；M10 版式级对齐；无 ARTEX PostgreSQL 的 live E2E（仅 fake/httptest）；前端未加二开新功能 UI。
+
 ## [0.3.43] - 2026-12-23
 
 ### 安全合规

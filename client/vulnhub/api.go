@@ -123,12 +123,9 @@ func (c *Client) GetProject(ctx context.Context, projectID string) (*Project, er
 	return &out, nil
 }
 
-// Heartbeat verifies that the API key can reach the given project. The
-// current platform has no dedicated artex heartbeat endpoint, so this is a
-// read-only project probe; callers should treat it as a status check.
-func (c *Client) Heartbeat(ctx context.Context, projectID string) (*Project, error) {
-	return c.GetProject(ctx, projectID)
-}
+// Heartbeat is implemented in heartbeat.go: it posts to the platform's
+// dedicated ARTEX center endpoint (POST /artex/heartbeat) instead of probing
+// a project.
 
 // Status verifies the credential and returns the current actor. It maps to
 // GET /auth/me and is safe to call as a connectivity/auth probe.

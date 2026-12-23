@@ -307,16 +307,17 @@ unverifiable 需 summary≥20 字符。`BuildRetestPayload` 在未提供 POC 时
 `BuildTicketCallback` + `CallbackTicket`（`POST /report-tickets/:id/callback`，
 body `{verificationSummary?,fields?,testCases?,evidenceIds?,retest?}`）。
 `fields` 只含可显示字段（不包含 externalId）；testCases/evidenceIds 顶层重复。
-**服务端尚未提供工单列表/回调的 ARTEX HTTP 端点**，使用 SDK 或在后续迭代接线。
+**P0 时点服务端尚未提供工单列表/回调的 ARTEX HTTP 端点**；二开第二阶段已提供 `POST /api/exploration/findings/{id}/vulnhub/ticket-callback`（见 §13）。
 
 ## 11. 已知限制（诚实声明）
 
 1. **finding case 未作为提交单元**：已合并到 finding_case 的 finding 仍按自身
    externalId 提交，可能在平台产生重复；后续应决定「case 为逻辑漏洞」并在
    `BuildVulnSubmission` 前聚合。当前 `case_id` 会记录在 submission 行。
-2. **retest / chain / bulk / ticket 只有 SDK 和纯函数**，没有 ARTEX HTTP 路由/自动
-   流程；`ListRetestPending`/`GetInitialSnapshot` 的「拉平台冻结快照到本地复测」
-   未接线。本轮 P0 是初测提交。
+2. **retest / chain / bulk / ticket 只有 SDK 和纯函数**（P0 时点限制）；二开第二阶段已补
+   retest pending / snapshot / history / retest 提交 / ticket callback HTTP 端点（见 §13），
+   但「用初测快照自动重放并生成复测」仍未自动化（调用方提供本轮证据与结果）；chain/bulk
+   仍为 SDK/纯函数。
 3. `GetInitialSnapshot` 不修改本地 `finding_retests.snapshot`；平台快照重放需二期扩展
    `CreateFindingRetest` 接收可选 snapshot。
 4. `VulnTypeOf` 是关键词启发式，未命中就省略；不解析 CVSS/CWE/CVE，不解析
@@ -329,8 +330,9 @@ body `{verificationSummary?,fields?,testCases?,evidenceIds?,retest?}`）。
 8. 并发提交没有每 finding 的显式 DB 锁；`externalId` 平台幂等兜底。极端双击可能
    两次上传（证据按 sha256 去重）与两次幂等 upsert；状态以最后一次为准。
 9. 未改 UI；操作通过 API 或后续加 panel。
-10. `GET /auth/me` 的 `status` 仅用于探测；`Heartbeat` 实际是项目只读探测（平台
-    当前没有独立的 `/artex/heartbeat` 路由）。
+10. `GET /auth/me` 的 `status` 仅用于探测；`Heartbeat` 实际是项目只读探测（P0 时点
+    平台没有独立的 `/artex/heartbeat` 路由）。二开第二阶段已改为真实
+    `POST /artex/heartbeat` 并周期心跳，见 §13。
 
 ## 12. 本地验证
 
@@ -349,3 +351,43 @@ ARTEX_PG_DSN=postgres://... go test ./db -run 'TestVulnhub' -count=1
 gate-block 零远端调用、成功上传+push、幂等零调用、强制重提、401 熔断、
 key 轮换清熔断、复测期新发现拦截/已映射放行、项目阶段锁定、活跃工单 409 不循环、
 平台 400 转 422、上传 401、项目授权、未配置/未找到、处置状态不可提交。
+
+## 13. 二开第二阶段补充（v0.3.43-vulnhub.2，2026-12-23）
+
+### 13.1 心跳注册（M5）
+
+- `client/vulnhub.Heartbeat(ctx, version, egressIP) (*HeartbeatResult, error)` → `POST /api/v1/artex/heartbeat`，body `{version?,egressIp?}`（空值省略；平台以 req.ip 为先），响应 `{ok, clientId, clientName, serverTime}`；401 不重试，429/5xx 重试。
+- `server/vulnhub_heartbeat.go`：`server.New` 调用 `s.startVulnhubHeartbeat()`；配置后立即发送，默认每 60s（`ARTEX_VULNHUB_HEARTBEAT_SECONDS` 正整数覆盖）；失败退避 1×,2×,4×…上限 10min；`ARTEX_VULNHUB_EGRESS_IP` 可选。
+- 401 `ARTEX_KEY_REVOKED/EXPIRED`：写 `vulnhub_halt` 并停止循环；403：仅停循环不写 halt；成功：清错误并清理早于本次尝试的旧 halt；轮换 key 后重启（或提交路径 `KeyHash` 变化）自动清 halt。**不支持热重载 key**，换 key 需重启 ARTEX。
+- 版本：`server.VulnhubVersion` 优先（构建脚本注入），否则 `server.BuildVersion`/`dev`。进程内状态见 `GET /api/vulnhub/status` 的 `heartbeat` 字段（running/version/egress_ip/last_*/consecutive_failures/halted/client_id/client_name/server_time）。
+- 限制：状态不持久化（持久化的是现有 halt）；旧密钥重新签发需重启进程。
+
+### 13.2 项目范围硬守卫（M4）
+
+- `guard/roe.go`：全局 `TargetPolicy`（域名 apex+子域、`*.` 仅子域通配、IP、CIDR）；`Guard.preToolUse` 在 intercept 之前调用 `CheckTool`；越权返回 `ARTEX_PROJECT_DENIED`（含被拦目标，说明为平台范围决定）并记录 block 审计，**不发任何远端请求**。loopback（127/8、::1、localhost、0.0.0.0、::）始终放行。
+- 目标提取：`mcp__*`、WebFetch、deepseek_fetch 的 URL/`Host:`/`:authority` 及 keys `url/urls/host/hosts/target/targets/domain/domains/ip/ips/baseUrl/base_url/endpoint/endpoints/actualAddr/batchTarget/dnsServers`；Bash/shell_open/shell_send 的 URL/IP/CIDR/Host 与 curl/wget/nmap/httpx/dig/ping/nc/sqlmap/ffuf/nuclei/openssl s_client 等后的裸域名（含 `sh -c` 嵌套）。无目标可推断或未覆盖的自定义工具 → 放行。
+- 范围来源：`client/vulnhub.ListProjectTargets`（`GET /projects/:id/targets?pageSize=200`，取 kind ip/cidr/domain）、`ListAssets`（`GET /projects/:id/assets?pageSize=500`，取 value/hostname/url/externalUrl）；`LoadProjectScope(ctx, projectIDs)` 合并去重任一页失败即整体失败。
+- 生命周期：`server.New` 调 `s.startVulnhubScope(s.ctx)`；配置且 `ScopeGuardEnabled()` 为真时先装 **空 fail-closed** 策略，再异步加载；每 5min 刷新（`ARTEX_VULNHUB_SCOPE_REFRESH_SECONDS`）；刷新失败保留旧策略；加载为空 → 安装空策略并告警（所有非本地目标拒绝）。未配置/显式关闭则 clear。
+- 配置：`vulnhub.scopeGuard`（`*bool`；nil 时 projectIds 非空即默认 true；显式 false 可关）；环境 `ARTEX_VULNHUB_SCOPE_GUARD=0|1`。状态：`GET /api/vulnhub/status` → `scope_guard_enabled`、`scope_guard{active,allowed_entries,summary}`。
+- 限制：仅文本匹配，不做 DNS 解析；IP 字面量解析到允许 CIDR、而主机名解析到该 CIDR 不会放行；单标签裸域名不推断；shell 变量/文件内容（如 `nmap -iL`）不展开；未知自定义工具未覆盖；自动探测目标是静态/周期快照，范围变更最长 5min 生效。
+
+### 13.3 复测与工单回调 HTTP（M9）
+
+| 端点 | 说明 |
+|---|---|
+| `GET /api/vulnhub/retest/pending?projectId=` | 待复测列表（`ListRetestPending`）；`{ok,project_id,items,total,page,page_size}`；400 `PROJECT_REQUIRED`、403 `ARTEX_PROJECT_DENIED` |
+| `GET /api/vulnhub/retest/{vulnId}/snapshot` | 初测冻结快照（`GetInitialSnapshot`）；404 `RETEST_SNAPSHOT_NOT_FOUND` |
+| `GET /api/vulnhub/retest/{vulnId}/history` | 历史复测（`ListRetests`） |
+| `POST /api/exploration/findings/{id}/vulnhub/retest` | body：`{projectId?, vulnId*, result*, vulnStatus?, isFixed?, summary?, notes?, method?, evidences?:[{evidenceId,role}], evidenceIds?, testCases?, pocCode?, retestDate?, retesterId?}`；须已有映射且 vulnId 一致（409 `RETEST_REQUIRES_SUBMISSION` / `RETEST_VULN_MISMATCH`）；本地 D100 gate 失败 422 `LOCAL_RETEST_GATE_FAILED` 零远端；成功返回 retest 回执并记事件 |
+| `POST /api/exploration/findings/{id}/vulnhub/ticket-callback` | body：`{projectId?, ticketId*, verificationSummary?, fields?, testCases?, evidenceIds?, retest?}`；`ticketId` 必填；带 `retest` 时按平台 TICKET_RETEST_ONLY 仅发送调用方字段 + 原样 `retest`（可为部分对象）；否则按 finding 生成初测补料字段 |
+
+- 证据角色：显式优先；来自 evidenceIds 时 fixed→`fix`、unfixed/partial→`existence`、unverifiable→`other`；去重、最多 20；POC 或成对 testCases 作为本轮证明。`BuildTicketCallback` 未传 retest 时仍保持原行为。
+- 401 → 持久化 halt + 502（`VULNHUB_HALTED` 后续写 409）；400/403/404/409/429 上游码/`missing[]`/`details`/`ticket_id`/`callback_url` 透传；事件写 `vulnhub_submission_events`（`retest_*`/`ticket_callback_*`，best-effort）。
+- 未自动化：不自动重放初测快照、不自动上传证据；调用方提供本轮证据 ID/测试用例/结果。
+
+### 13.4 提示词口径（M7）与受管构建（R0/R6）
+
+- `agent.PromptAddendum`（`server/vulnhub_prompt.go`）在 vulnhub 配置时追加代码内置口径，位于合规/OPSEC 尾部之后，模板编辑不可移除；未配置时为 no-op。上游提示词本已中文，未逐字改写。
+- 受管构建：`scripts/build-vulnhub.sh` / `.ps1` 钉 `go.mod` 的 Go 版本（当前 **go1.26.10**；可用 `GOTOOLCHAIN=go1.26.10`）、`-trimpath -tags embedui`、输出 `dist/vulnhub/*.zip` + `SHA256SUMS` + `BUILD-INFO.txt`；ZIP 内 `start-vulnhub.sh/.bat` 强制 `ARTEX_SELFUPDATE_DISABLED=1`。
+- 自更新禁用：`ARTEX_SELFUPDATE_DISABLED=1` 时 `/api/update/check` 返回 `disabled:true,has_update:false`（不查 GitHub），apply/rollback/stream/settings 写入 403；`selfupdate` 启动钩子短路。部署/合规详见 `docs/VULNHUB-DEPLOYMENT.md`、`docs/VULNHUB-COMPLIANCE.md`、`NOTICE-VULNHUB.md`、`docs/VULNHUB-REPORT-MAPPING.md`。
+- 已知未完成：M6 真实 Yakit 截图（当前 11432 无 screenshot 工具，`-t screenshot` 实例返回 Tools not supported）；M10 版式级对齐；前端 UI 未接新端点；无 ARTEX PG 的 live E2E（仅 fake/httptest）。

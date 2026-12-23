@@ -44,6 +44,10 @@ func (s *Server) loadUpdateSettings() (updateSettings, error) {
 }
 
 func (s *Server) getUpdateSettings(w http.ResponseWriter, r *http.Request) {
+	if selfUpdateDisabled() {
+		updateSettingsDisabled(w)
+		return
+	}
 	cfg, err := s.loadUpdateSettings()
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -53,6 +57,10 @@ func (s *Server) getUpdateSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) putUpdateSettings(w http.ResponseWriter, r *http.Request) {
+	if selfUpdateDisabled() {
+		writeSelfUpdateDisabled(w)
+		return
+	}
 	var cfg updateSettings
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&cfg); err != nil {
 		writeErr(w, 400, "更新网络设置格式无效")
@@ -77,6 +85,9 @@ func (s *Server) putUpdateSettings(w http.ResponseWriter, r *http.Request) {
 // Capture one effective proxy for both release discovery and all asset downloads.
 // A different proxy bypasses cached success/error results from the previous route.
 func (s *Server) updateClient() (*http.Client, string, error) {
+	if selfUpdateDisabled() {
+		return nil, "", errSelfUpdateDisabled
+	}
 	cfg, err := s.loadUpdateSettings()
 	if err != nil {
 		return nil, "", err

@@ -21,7 +21,7 @@
   "_comment_skill_dir": "skill 根目录（每个子目录一个 skill，含 SKILL.md）。优先级：环境变量 ARTEX_SKILL_DIR > 本字段 > 默认（可执行文件同级的 skills/）。留空或删除本字段即用默认。相对路径相对当前工作目录解析。",
   "skill_dir": "/opt/artex/skills",
 
-  "_comment_vulnhub": "峰巢（VulnHub）客户端配置。BaseURL 指向 /api/v1；API Key 使用峰巢「认证管理 → API 管理 → ARTEX API」签发的 vh_at_… 服务密钥，不要提交该文件。环境变量 ARTEX_VULNHUB_BASE_URL / ARTEX_VULNHUB_API_KEY / ARTEX_VULNHUB_PROJECT_IDS / ARTEX_VULNHUB_DEFAULT_PROJECT_ID / ARTEX_VULNHUB_INSTANCE_ID / ARTEX_VULNHUB_AUTO_SUBMIT / ARTEX_VULNHUB_BLOCK_NEW_IN_RETEST 优先于本块。autoSubmit 默认 false（人工确认后提交）；blockNewInRetest 默认 true（复测期禁止新发现）。",
+  "_comment_vulnhub": "峰巢（VulnHub）客户端配置。BaseURL 指向 /api/v1；API Key 使用峰巢「认证管理 → API 管理 → ARTEX API」签发的 vh_at_… 服务密钥，不要提交该文件。环境变量 ARTEX_VULNHUB_BASE_URL / ARTEX_VULNHUB_API_KEY / ARTEX_VULNHUB_PROJECT_IDS / ARTEX_VULNHUB_DEFAULT_PROJECT_ID / ARTEX_VULNHUB_INSTANCE_ID / ARTEX_VULNHUB_AUTO_SUBMIT / ARTEX_VULNHUB_BLOCK_NEW_IN_RETEST / ARTEX_VULNHUB_SCOPE_GUARD 优先于本块。autoSubmit 默认 false（人工确认后提交）；blockNewInRetest 默认 true（复测期禁止新发现）。scopeGuard 为项目范围硬守卫（M4）：默认当 projectIds 非空时开启，越权网络目标在本地以 ARTEX_PROJECT_DENIED 拦截（零请求）；范围每 5 分钟刷新一次，可用 ARTEX_VULNHUB_SCOPE_REFRESH_SECONDS 覆盖。",
   "_example_vulnhub": {
     "vulnhub": {
       "baseUrl": "https://vulnhub.example.com/api/v1",
@@ -31,6 +31,7 @@
       "instanceId": "artex-prod-01",
       "autoSubmit": false,
       "blockNewInRetest": true,
+      "scopeGuard": true,
       "timeoutSeconds": 30
     }
   }

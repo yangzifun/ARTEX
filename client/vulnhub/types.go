@@ -233,6 +233,10 @@ type PushRetestInput struct {
 	Evidences  []RetestEvidence `json:"evidences,omitempty"`
 	TestCases  []VulnTestCase   `json:"testCases,omitempty"`
 	POC        string           `json:"pocCode,omitempty"`
+	// RetestDate (ISO date) and RetesterID are optional platform metadata. The
+	// platform defaults them to the current time / current actor when empty.
+	RetestDate string `json:"retestDate,omitempty"`
+	RetesterID string `json:"retesterId,omitempty"`
 }
 
 // PushRetestResult is the subset of POST /vulns/:id/retests ARTEX consumes.
@@ -276,12 +280,17 @@ type TicketList struct {
 }
 
 // TicketCallbackInput mirrors CreateTicketCallbackDto.
+//
+// Retest is kept as raw JSON because the callback's `retest` member is a
+// partial object (a callback may edit the latest round without `result`, and
+// must not gain explicit null vulnStatus/isFixed fields). Callers can pass an
+// already-encoded object; BuildTicketCallback leaves Retest nil.
 type TicketCallbackInput struct {
-	VerificationSummary string           `json:"verificationSummary,omitempty"`
-	Fields              map[string]any   `json:"fields,omitempty"`
-	TestCases           []VulnTestCase   `json:"testCases,omitempty"`
-	EvidenceIDs         []string         `json:"evidenceIds,omitempty"`
-	Retest              *PushRetestInput `json:"retest,omitempty"`
+	VerificationSummary string          `json:"verificationSummary,omitempty"`
+	Fields              map[string]any  `json:"fields,omitempty"`
+	TestCases           []VulnTestCase  `json:"testCases,omitempty"`
+	EvidenceIDs         []string        `json:"evidenceIds,omitempty"`
+	Retest              json.RawMessage `json:"retest,omitempty"`
 }
 
 // Actor is the small status object returned by Status().

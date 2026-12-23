@@ -11,6 +11,9 @@ import (
 )
 
 func TestUpdateSettingsHTTPPersistence(t *testing.T) {
+	// 本用例验证的是未禁用自更新时的设置持久化；显式清掉受管构建开关，
+	// 避免开发机/CI 全局导出 ARTEX_SELFUPDATE_DISABLED=1 时误报。
+	t.Setenv("ARTEX_SELFUPDATE_DISABLED", "")
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {
 		t.Skipf("postgres unavailable: %v", err)

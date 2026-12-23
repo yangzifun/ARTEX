@@ -74,6 +74,13 @@ func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 		_ = json.Unmarshal(ev.Input, &in)
 		cmd = in.Text
 	}
+	// M4 project target scope hard guard: checked before intercept handling so
+	// an out-of-scope network target is blocked locally (zero requests) even if
+	// a user intercept rule or the fallback judge would allow it. The audit
+	// entry records the block; no separate allow entry is written.
+	if dec := CheckTool(ev.ToolName, ev.Input); !dec.Allowed {
+		return g.block(ev.ToolName, dec.Message, cmd)
+	}
 	g.record(ev.ToolName, "allow", "", cmd)
 	return g.applyIntercept(ctx, ev)
 }
