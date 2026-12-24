@@ -1069,9 +1069,10 @@ export function VulnHubCard() {
                     spellCheck={false}
                     maxLength={200}
                     value={form.instanceId}
-                    onChange={(event) => setForm((prev) => ({ ...prev, instanceId: event.target.value }))}
                     placeholder={t("settings.vulnhub.connection.instanceIdPlaceholder")}
                     disabled={!canEdit}
+                    readOnly
+                    aria-readonly="true"
                     aria-describedby="vulnhub-instance-id-help"
                   />
                   <FieldDescription id="vulnhub-instance-id-help">

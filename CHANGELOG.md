@@ -62,6 +62,7 @@
 - 用户口径：**峰巢使用域名对接 `https://vuln.sunglowsec.com/`**。
 - 控制台「系统设置 → 峰巢对接」的峰巢地址字段改为显示**域名级地址**：`baseUrlForDisplay` 将设置 API 返回的 effective `.../api/v1` 末尾路径剥离（保留末尾 `/`），例如显示 `https://vuln.sunglowsec.com/`；保存时提交域名地址，连接层仍自动补 `/api/v1`（后端 `restart_required` 已按归一化 URL 比较）。
 - 更新中文/英文 baseUrl 帮助文案为「峰巢域名地址，例如 https://vuln.sunglowsec.com/；末尾 /api/v1 无需填写，连接层自动补全」。
+- **实例标签**：按用户口径「由中台生成，和中台保持一致」——「实例标签（中台 clientKey）」字段改为**只读**，值取峰巢中台生成的 clientKey（当前 `10.14.0.205` = `artex-85972e38`，即中台 ARTEX 实例列表的 clientKey，并用于 externalId 的实例段）；不再允许在设置页手工改名；帮助文案更新为「由峰巢中台生成并用于区分 ARTEX 实例的 clientKey…只读，请与中台保持一致」。
 - 部署：10.14.0.205 配置 `vulnhub.baseUrl` 由 `https://vuln.sunglowsec.com/api/v1` 改为 `https://vuln.sunglowsec.com/`，保存并重启；心跳/范围/连接测试继续正常，设置页显示域名。
 - 验证：`i18n.test.cjs` 14/14；`npx tsc --noEmit` 0；`NEXT_EXPORT=1 npx next build` 0；Go 侧无接口变更（复用 .4 的 settings API）。
 

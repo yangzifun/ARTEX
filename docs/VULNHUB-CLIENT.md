@@ -445,7 +445,7 @@ ARTEX 控制台 **系统配置** 左侧目录新增独立子页面 **峰巢对�
 
 - **状态卡**：已配置/未配置；online/offline（`/api/vulnhub/status.heartbeat`）；halted 横幅 + 「解除熔断」（`POST /api/vulnhub/halt/clear`）；范围守卫 active / allowed_entries / summary；心跳版本、上次成功/尝试时间、出口 IP、项目数、config path。
 - **测试连接**：调用 `POST /api/vulnhub/test`（默认项目→首个已选项目），展示 actor/project/scope 与耗时；成功会清旧 halt。
-- **连接设置**：峰巢地址 `base_url`、服务密钥 `api_key`（password 输入，仅回显 `api_key_hint`；**留空=保持原密钥**，不回填、不落日志）、实例 ID `instance_id`；`env_overrides` 非空时显示环境变量覆盖警告。
+- **连接设置**：峰巢地址 `base_url`（设置页显示域名级地址，如 `https://vuln.sunglowsec.com/`；连接层自动补 `/api/v1`）、服务密钥 `api_key`（password 输入，仅回显 `api_key_hint`；**留空=保持原密钥**，不回填、不落日志）、**实例标签（中台 clientKey）只读**（`instance_id` 取峰巢中台生成的 `clientKey`，如 `artex-85972e38`，写入 externalId 实例段；不在设置页手工修改）；`env_overrides` 非空时显示环境变量覆盖警告。
 - **项目授权**：`GET /api/vulnhub/projects` 列出当前密钥已授权项目（名称/编号/阶段）；勾选 = `project_ids`，支持全选/清空；列表不可用时保留已存 ID；默认项目下拉只列已选项目（保存校验 default ∈ project_ids）；提示新增授权需到峰巢「认证管理 → API 管理 → ARTEX API」。
 - **提交/守卫**：`auto_submit`（自动初测提交）、`block_new_in_retest`（复测期禁新发现）、`bulk_async`（批量异步）、`scope_guard`（范围硬守卫）、`timeout_seconds`（1–300）。
 - **保存**：
