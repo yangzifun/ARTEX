@@ -130,13 +130,22 @@ import type {
   UpdateCheck,
   UpdateSettings,
   UsageStats,
+  VulnhubBulkSubmitResult,
+  VulnhubFindingState,
+  VulnhubJobResult,
   VulnhubProject,
   VulnhubProjectList,
   VulnhubSettings,
   VulnhubSettingsSaveResult,
   VulnhubSettingsUpdate,
   VulnhubStatus,
+  VulnhubSubmissionList,
+  VulnhubSubmitResult,
   VulnhubTestResult,
+  VulnhubVulnDetailResult,
+  VulnhubVulnEvidenceList,
+  VulnhubVulnList,
+  VulnhubVulnListParams,
   WorkspaceFile,
   WorkspaceListing,
 } from "@/lib/types";
@@ -249,6 +258,8 @@ export class ApiError extends Error {
     message: string,
     public readonly code?: string,
     public readonly params?: Record<string, unknown>,
+    /** Full JSON error body (e.g. submit `missing[]`, `warnings`, `halted`). */
+    public readonly data?: Record<string, unknown>,
   ) {
     super(message);
     this.name = "ApiError";
@@ -271,8 +282,10 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
     let message = fallback;
     let code: string | undefined = r.status === 401 ? "unauthorized" : undefined;
     let params: Record<string, unknown> | undefined;
+    let data: Record<string, unknown> | undefined;
     try {
-      const payload = (await r.json()) as { error?: unknown; code?: unknown; params?: unknown };
+      const payload = (await r.json()) as Record<string, unknown>;
+      data = payload;
       if (typeof payload.error === "string" && payload.error.trim()) {
         message = payload.error.trim();
       }
@@ -288,7 +301,7 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
       document.cookie = "artex_token=; path=/; max-age=0";
       window.location.href = "/login";
     }
-    throw new ApiError(message, code, params);
+    throw new ApiError(message, code, params, data);
   }
   if (r.status === 204) return undefined as T;
   return r.json();
@@ -1401,6 +1414,57 @@ export const api = {
   // projectId is optional; the backend falls back to the default/single project.
   testVulnhub: (projectId?: string) => post<VulnhubTestResult>("/vulnhub/test", projectId ? { projectId } : {}),
   clearVulnhubHalt: () => post<{ ok: boolean; cleared: boolean }>("/vulnhub/halt/clear", {}),
+
+  // ---- 峰巢漏洞：只读获取（不限本地 findings）＋ 提交/批量/状态 ----
+  vulnhubVulns: (params: VulnhubVulnListParams = {}) => {
+    const qs = new URLSearchParams();
+    if (params.projectId) qs.set("projectId", params.projectId);
+    if (params.page !== undefined) qs.set("page", String(params.page));
+    if (params.pageSize !== undefined) qs.set("pageSize", String(params.pageSize));
+    if (params.q) qs.set("q", params.q);
+    if (params.severity) qs.set("severity", params.severity);
+    if (params.status) qs.set("status", params.status);
+    if (params.flowState) qs.set("flowState", params.flowState);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return get<VulnhubVulnList>(`/vulnhub/vulns${suffix}`).then((r) => ({
+      ...r,
+      items: arr(r?.items),
+      total: Number.isFinite(r?.total) ? Number(r.total) : arr(r?.items).length,
+    }));
+  },
+  vulnhubVuln: (vulnId: string) =>
+    get<VulnhubVulnDetailResult>(`/vulnhub/vulns/${encodeURIComponent(vulnId)}`),
+  vulnhubVulnEvidences: (vulnId: string) =>
+    get<VulnhubVulnEvidenceList>(`/vulnhub/vulns/${encodeURIComponent(vulnId)}/evidences`).then((r) => ({
+      ...r,
+      items: arr(r?.items),
+    })),
+  vulnhubSubmissions: (params: { findingId?: number; projectId?: string; limit?: number } = {}) => {
+    const qs = new URLSearchParams();
+    if (params.findingId !== undefined) qs.set("findingId", String(params.findingId));
+    if (params.projectId) qs.set("projectId", params.projectId);
+    if (params.limit !== undefined) qs.set("limit", String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return get<VulnhubSubmissionList>(`/vulnhub/submissions${suffix}`).then((r) => ({
+      ...r,
+      items: arr(r?.items),
+      total: Number.isFinite(r?.total) ? Number(r.total) : arr(r?.items).length,
+    }));
+  },
+  vulnhubFindingState: (findingId: string | number) =>
+    get<VulnhubFindingState>(`/exploration/findings/${encodeURIComponent(String(findingId))}/vulnhub`),
+  /** Single submission. On 422/409 the thrown ApiError.data carries missing[]/warnings. */
+  submitFindingToVulnhub: (findingId: string | number, projectId?: string, force = false) =>
+    post<VulnhubSubmitResult>(`/exploration/findings/${encodeURIComponent(String(findingId))}/vulnhub/submit`, {
+      ...(projectId ? { projectId } : {}),
+      ...(force ? { force: true } : {}),
+    }),
+  bulkVulnhubSubmit: (input: { projectId?: string; findingIds: number[]; batchKey?: string }) =>
+    post<VulnhubBulkSubmitResult>("/vulnhub/vulns/bulk-async", input),
+  vulnhubJob: (jobId: string, projectId?: string) =>
+    get<VulnhubJobResult>(
+      `/vulnhub/jobs/${encodeURIComponent(jobId)}${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ""}`,
+    ),
 
   // ---- MCP 服务端（ARTEX 对外暴露的 /mcp）：开关、访问令牌、调用审计 ----
   mcpServerSettings: () => get<McpServerSettings>("/mcp-server/settings"),

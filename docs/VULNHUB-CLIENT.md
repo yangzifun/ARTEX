@@ -483,3 +483,17 @@ ARTEX 控制台 **系统配置** 左侧目录新增独立子页面 **峰巢对�
 - **证据**：SafeLine-CE/v9-4-3 位于 10.0.1.120（原站 nginx 日志可见其健康检查）；原站 nginx 10:00–10:26 收到 ARTEX 的 282 个 scope 请求（174 targets + 108 assets），呈 **48–49 请求/1–2 秒**的突发（10:10/10:15/10:16/10:21 各一轮），其余每分钟 1 次 heartbeat；10:21:24 后下一个突发（10:26:25）即被 WAF 468 拦下（468 不会到达原站）。WAF 约在 11:31 前自动解除。
 - **P0 修复（已实现）**：`LoadProjectScope` 每页请求前按 `ScopeRequestInterval` 休眠；服务端默认 **250ms**（≈4 req/s，18 项目 ~48 请求约 15 秒加载完，仍 fail-closed）；`ARTEX_VULNHUB_SCOPE_REQUEST_INTERVAL_MS` 可调（0 关闭）；`Options.ScopeRequestInterval` 供 SDK 调用方配置。配合 `ARTEX_VULNHUB_SCOPE_REFRESH_SECONDS=3600`、`HEARTBEAT_SECONDS=120`。
 - **建议后续**：① 中台 WAF 对共享出口 `112.64.64.2` 的 ARTEX API 路径（heartbeat、`projects/:id/targets|assets`）加白名单或关闭人机验证；② 中台新增聚合 scope 接口（一次返回全部授权项目 targets/assets，或 `updatedSince` 增量），把 ~48 请求降为 1–3 请求；③ 客户端把 scope 刷新改成事件驱动/可手动触发，默认刷新间隔调长并加随机抖动；④ 以 468 为独立错误类型做指数退避与告警，避免误判为密钥吊销（当前已不误判）。
+
+### 15.6 峰巢漏洞页面与提交入口（v0.3.43-vulnhub.7）
+
+- **「功能 → 峰巢漏洞」页面**（`/function/vulnhub`，侧栏 `nav.vulnhub`）：
+  - **峰巢漏洞 Tab**：`GET /api/vulnhub/vulns?projectId=&page=&pageSize=&q=&severity=&status=&flowState=` 只读获取峰巢漏洞（默认取 `default_project_id`，可切换授权项目）；支持搜索、严重性/状态/flowState 筛选、分页（10/20/50）；点击行打开详情（`GET /api/vulnhub/vulns/{id}` + `GET /api/vulnhub/vulns/{id}/evidences`），展示编号/标题/严重性/状态/流程/位置/外部 ID/项目归属/证据。**只读，不写入 ARTEX 本地 findings/tasks**。
+  - **提交记录 Tab**：`GET /api/vulnhub/submissions?limit=200` 列出本地提交映射（发现链接、state 徽标、平台编号/vulnId、verification、attempts、last_error、时间）；空态引导去 Findings 页。后端接口对 `findingId`（查询后过滤）与 `projectId`（下推）可选过滤，返回轻量 DTO + `finding_name/severity/task_id` best-effort 补齐；不返回 gate/payload/receipt；总是 `{ok,items:[],total:0}` 结构。
+- **Findings 页提交入口**：
+  - 行操作列新增峰巢按钮（无提交记录=提交，已有=查看状态）；名称列显示 `state/platform_code` 徽标（刷新后由 `GET /api/vulnhub/submissions` 恢复）。
+  - 勾选多条后工具栏出现「提交峰巢」：**逐条提交**（逐条调用 `POST /api/exploration/findings/{id}/vulnhub/submit`，显示进度、成功回执、`missing[]`/错误；每条成功写入本地 submission/事件）或**批量异步提交**（`POST /api/vulnhub/vulns/bulk-async`，返回 job/items；不写本地 submission 映射，弹窗有提示）。默认模式取 `vulnhub.bulk_async`（设置页开关终于有消费方）。
+  - 提交 Dialog 展示项目授权选择（`GET /api/vulnhub/projects`）、默认项目、单条/多条信息、成功回执（platformCode/platformVulnId/idempotent/warnings）、错误（`ApiError.data` 保留完整 JSON 以显示 `missing[]`/`warnings[]`/`halted`；401/403/halt 给设置链接）。
+  - 状态 Dialog：`GET /api/exploration/findings/{id}/vulnhub` 展示 submission + events；空态可发起提交。
+- **API client/types**：`vulnhubVulns / vulnhubVuln / vulnhubVulnEvidences / vulnhubSubmissions / vulnhubFindingState / submitFindingToVulnhub / bulkVulnhubSubmit / vulnhubJob`；`ApiError.data` 错误全量 JSON；新增 `VulnhubSubmission*`、`VulnhubVuln*`、`VulnhubBulk*` 类型。
+- **仍未做**：复测/工单/链路/证据的专门 UI（后端 API 已具备）；Agent 专用工具（目前仍仅 prompt 口径 + autoSubmit）；峰巢→本地 import/sync（当前页面明确只读）；批量异步 job 结果回写本地映射/事件（平台限制，见 §14.4）。
+- 验证：`go build ./...`、`go test ./server -run 'VulnhubSubmissions|Vulnhub'`、`go test ./client/vulnhub` 全绿；`npx tsc --noEmit` 0；`i18n.test.cjs` 14/14；`NEXT_EXPORT=1 npx next build` 0；`/function/vulnhub` 静态页生成成功。

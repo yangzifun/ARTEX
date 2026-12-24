@@ -26,6 +26,9 @@ func (s *Server) registerVulnhub(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/exploration/findings/{id}/vulnhub/retest", s.vulnhubRetestFinding)
 	mux.HandleFunc("POST /api/exploration/findings/{id}/vulnhub/ticket-callback", s.vulnhubTicketCallback)
 	mux.HandleFunc("GET /api/vulnhub/status", s.vulnhubStatus)
+	// Read-only submissions feed for the VulnHub UI (inherits the /api/* JWT
+	// middleware). Handler lives in server/vulnhub_submissions_api.go.
+	mux.HandleFunc("GET /api/vulnhub/submissions", s.vulnhubSubmissionsList)
 	mux.HandleFunc("POST /api/vulnhub/test", s.vulnhubTest)
 	mux.HandleFunc("POST /api/vulnhub/halt/clear", s.vulnhubClearHalt)
 	// System settings → 峰巢对接: effective settings GET/PUT (config.json) and
