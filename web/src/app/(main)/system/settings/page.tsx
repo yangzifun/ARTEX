@@ -5,6 +5,7 @@ import * as React from "react";
 import {
   BoxIcon,
   CpuIcon,
+  PlugZapIcon,
   RadioTowerIcon,
   SearchIcon,
   SettingsIcon,
@@ -32,12 +33,14 @@ import { PythonInterpreterCard, WebSearchCard, WorkersCard } from "./_components
 import { SandboxCard } from "./_components/sandbox-card";
 import { BrowserSecurityCard, ProxyShortcutCard, TrafficRecordingCard } from "./_components/traffic-security-cards";
 import { UpdateCard } from "./_components/update-card";
+import { VulnHubCard } from "./_components/vulnhub-card";
 
-type CategoryId = "maintenance" | "security" | "runtime" | "traffic" | "agent" | "preferences";
+type CategoryId = "maintenance" | "security" | "vulnhub" | "runtime" | "traffic" | "agent" | "preferences";
 
 const VALID_CATEGORIES: readonly CategoryId[] = [
   "maintenance",
   "security",
+  "vulnhub",
   "runtime",
   "traffic",
   "agent",
@@ -195,6 +198,12 @@ export default function SystemSettingsPage() {
       icon: ShieldCheckIcon,
     },
     {
+      id: "vulnhub" as const,
+      label: t("settings.category.vulnhub"),
+      hint: t("settings.category.vulnhubHint"),
+      icon: PlugZapIcon,
+    },
+    {
       id: "runtime" as const,
       label: t("settings.category.runtime"),
       hint: t("settings.category.runtimeHint"),
@@ -249,6 +258,12 @@ export default function SystemSettingsPage() {
       category: "security",
       keywordKeys: ["settings.keywords.mcpServer"],
       render: () => <McpServerCard />,
+    },
+    {
+      id: "vulnhub",
+      category: "vulnhub",
+      keywordKeys: ["settings.keywords.vulnhub"],
+      render: () => <VulnHubCard />,
     },
     {
       id: "sandbox",

@@ -436,3 +436,36 @@ key 轮换清熔断、复测期新发现拦截/已映射放行、项目阶段锁
 
 - 新路由总数 **24**（tickets 5 + chains 7 + evidences 7 + bulk/pull 5；均有本地 register 函数，`registerVulnhub` 已接线）；`go build ./...`、`go vet ./client/vulnhub ./server` 通过；`go test ./client/vulnhub -count=1` 全绿；`go test ./server -run 'Vulnhub|...' -count=1` 全绿（含 stage1/2 回归）。
 - 不照搬 TSF 的 DSH 会话/审批/SSE、Insight/Review/AI reproduce；无 ARTEX PG live E2E/前端；回调门禁依赖 ticket detail 的 missing[] 快照（若平台回调实际使用 auditResult 新 missing，而 detail 未同步，平台仍会再拦一次，安全）。
+
+## 15. 系统设置 → 峰巢对接（v0.3.43-vulnhub.4）
+
+ARTEX 控制台 **系统配置** 左侧目录新增独立子页面 **峰巢对接**（`#vulnhub`；英文 VulnHub integration；位于「安全与接入」后）。此前 VulnHub 连接只能改 server 端 `config.json`，现在可在管理员 UI 内查看与编辑（`web/src/app/(main)/system/settings/_components/vulnhub-card.tsx`）。
+
+### 15.1 页面内容
+
+- **状态卡**：已配置/未配置；online/offline（`/api/vulnhub/status.heartbeat`）；halted 横幅 + 「解除熔断」（`POST /api/vulnhub/halt/clear`）；范围守卫 active / allowed_entries / summary；心跳版本、上次成功/尝试时间、出口 IP、项目数、config path。
+- **测试连接**：调用 `POST /api/vulnhub/test`（默认项目→首个已选项目），展示 actor/project/scope 与耗时；成功会清旧 halt。
+- **连接设置**：峰巢地址 `base_url`、服务密钥 `api_key`（password 输入，仅回显 `api_key_hint`；**留空=保持原密钥**，不回填、不落日志）、实例 ID `instance_id`；`env_overrides` 非空时显示环境变量覆盖警告。
+- **项目授权**：`GET /api/vulnhub/projects` 列出当前密钥已授权项目（名称/编号/阶段）；勾选 = `project_ids`，支持全选/清空；列表不可用时保留已存 ID；默认项目下拉只列已选项目（保存校验 default ∈ project_ids）；提示新增授权需到峰巢「认证管理 → API 管理 → ARTEX API」。
+- **提交/守卫**：`auto_submit`（自动初测提交）、`block_new_in_retest`（复测期禁新发现）、`bulk_async`（批量异步）、`scope_guard`（范围硬守卫）、`timeout_seconds`（1–300）。
+- **保存**：
+  - 「保存设置」→ `PUT /api/vulnhub/settings`（`restart:false`）；`restart_required=true` 时显示需重启横幅 + 「重启 ARTEX」按钮；
+  - 「保存并重启」→ 同一 PUT 带 `restart:true`，服务端保存后 300ms `requestRestart()`（cmd 退出 75，systemd 拉起）；前端轮询 `/api/health` + settings 直到恢复（≤60s），超时提示。
+
+### 15.2 后端设置 API（JWT 管理员本地保护；不改 DB）
+
+- `GET /api/vulnhub/settings` → `{ok, configured, config_path, base_url, api_key_set, api_key_hint, project_ids, default_project_id, instance_id, auto_submit, block_new_in_retest, bulk_async, scope_guard, timeout_seconds, env_overrides[], auth_header_set, [config_error]}`。**永不返回 apiKey**；environment 名只列不取值；`config_error` 仅 effective 配置坏时出现（仍 200 默认值）。
+- `PUT /api/vulnhub/settings` body 字段同上（snake_case，全部可选；`api_key` 空白/省略=保持；新 key 必须 `vh_at_` 16–256；`restart:true` 可选）→ `{ok, saved:true, restart_required, restart_requested, settings}`。
+  - 校验：`base_url` 必填合法 http(s)；`project_ids` trim/去重/保留顺序/≤500；`default_project_id` 空或属于 project_ids；`instance_id` ≤200；`timeout_seconds` 1–300；无效 400 `{error, code:"INVALID_SETTINGS", details:{field}}`；IO 500 `CONFIG_IO_ERROR`；配置文件损坏 500 `CONFIG_INVALID` 且不动原文件。
+  - 写入：`config.Path()` 原子写（同目录临时文件+fsync+rename，0600）；保留 `database`/`task_user_agents`/未知 top-level 与 vulnhub 内未知键；持久化到文件，不回显 key。
+  - `restart_required`：仅 `base_url`、`api_key`、`project_ids`、生效 `scope_guard` 变化为 true（heartbeat/scope 循环启动时读取）；`auto_submit`/`block_new_in_retest`/`bulk_async`/`default_project_id`/`instance_id`/`timeout_seconds`/`auth_header` 每请求读取，立即生效。`restart:true` 仅在保存成功后调度重启；失败不重启。
+- `GET /api/vulnhub/projects` → `{ok:true, items:[{id,code,name,status,project_phase,phase}], total}`：通过配置密钥调用平台 `GET /projects?pageSize=100&page=N`（只返回该密钥已授权项目）；未配置 503 `VULNHUB_NOT_CONFIGURED`；上游错误 502 `{error,code,upstream_status}`，不写 halt。
+- SDK：`client/vulnhub.ListProjects(ctx) ([]Project, error)`（分页/50 页上限）。
+
+### 15.3 已知边界
+
+- 页面无浏览器 E2E（需登录会话）；由 `npx tsc --noEmit`、`NEXT_EXPORT=1 npx next build`、`i18n.test.cjs` 14/14 与后端接口测试验证。
+- `restart_required` 来自 PUT 响应；保存后刷新页面不保留"待重启"提示（下一次 PUT 才重新计算）；`保存并重启` 在 dirty 或 restart_required 时可用。
+- 重启会中断正在运行的任务；页面有按钮说明。未知项目阶段/status 原样显示；halt message/summary/config path 原样显示。
+- `api_key` 输入永远不会回显已存 key（仅 hint）；无单独"清除密钥"按钮（可通过峰巢吊销 + 换 key/手动编辑 config）。
+- Windows 上 Go 的 0600 权限位不可表达（Unix 强制 0600）；环境变量覆盖时保存文件仍可能被 env 覆盖，页面显示 `env_overrides` 警告。
