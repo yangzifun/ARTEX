@@ -1562,6 +1562,8 @@ export default function FindingsPage() {
           }}
           findings={vulnhubSubmitFindings}
           initialProjectId={vulnhubInitialProjectId || undefined}
+          taskProjects={vulnhubTaskProjectMap}
+          requireTaskProject
           onSubmitted={refreshVulnhubAfterSubmit}
         />
       ) : null}

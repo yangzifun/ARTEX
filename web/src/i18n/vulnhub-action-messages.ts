@@ -198,4 +198,18 @@ export const vulnhubActionMessages: Record<string, readonly [string, string]> = 
   "vulnhubAction.stateDialog.fieldSubmittedAt": ["提交时间", "Submitted at"],
   "vulnhubAction.stateDialog.fieldUpdatedAt": ["更新时间", "Updated at"],
   "vulnhubAction.stateDialog.refresh": ["刷新状态", "Refresh state"],
+  "vulnhubAction.submit.taskProjectLabel": ["同步项目（由任务绑定）", "Sync project (from task binding)"],
+  "vulnhubAction.submit.taskProjectHint": [
+    "提交项目由所选发现所属任务绑定；每个任务绑定一个项目，多个任务可绑定同一个项目。",
+    "The target project comes from the task binding of the selected findings. Each task binds one project; several tasks may bind the same project.",
+  ],
+  "vulnhubAction.submit.taskProjectUnbound": [
+    "所选任务尚未绑定同步项目，无法提交到峰巢。请先到「峰巢同步 → 项目与任务」为任务绑定项目。",
+    "The selected task has no sync project binding, so it cannot be submitted to VulnHub. Bind the task under VulnHub Sync → Projects & tasks first.",
+  ],
+  "vulnhubAction.submit.taskProjectMixed": [
+    "所选发现属于绑定了不同项目的任务，无法一次提交。请选择绑定同一项目的任务，或按项目分批提交。",
+    "The selected findings belong to tasks bound to different projects and cannot be submitted together. Select tasks bound to the same project or submit in batches per project.",
+  ],
+  "vulnhubAction.submit.taskProjectBindAction": ["去绑定任务项目", "Bind task projects"],
 };

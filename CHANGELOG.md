@@ -57,7 +57,23 @@
   - **修复**：`client/vulnhub.Status` 改用 `POST /artex/heartbeat` 并映射为 ARTEX actor（平台 `/auth/me` 仅 JWT，服务密钥恒 401，之前「测试连接」会 502）；`restart_required` 对 base_url 做归一化比较（保存未改动的设置不再误报需重启）。
 - **测试/构建**：`client/vulnhub` 全绿（含 ListProjects 6 项）；`server -run 'Vulnhub|SelfUpdateDisabled|...'` 全绿（含 settings 16 项：round-trip/掩码/未知键保留/0600/验证/重启语义/项目分页）；`i18n.test.cjs` 14/14；`npx tsc --noEmit` 0；`NEXT_EXPORT=1 npx next build` 0（36 静态页）；`go build ./...`、`go vet` 0。注：`npm run test:i18n` 仍有一个干净基线可复现的既有 `screen-pages` intelligence 用例失败（与本次无关）。
 
-### 项目授权/默认提交迁入峰巢同步 + 任务级同步项目（v0.3.43-vulnhub.9，2026-12-24）
+### 删除默认项目：改为任务 ↔ 项目绑定（v0.3.43-vulnhub.10，2026-12-24）
+
+- **删除默认项目**：峰巢同步「项目与任务 → 提交行为」不再有「默认项目」；提交行为只保留自动提交初测、复测期阻断、bulk-async、范围守卫、超时。策略保存显式发送 `default_project_id: ""` 清除历史默认值；205 config 同步清零 `vulnhub.defaultProjectId`。**没有默认项目回退**。
+- **每个任务绑定一个项目，多个任务可绑定同一个项目**：
+  - 任务列表不再有「使用默认项目」选项；未绑定显示「未绑定项目」占位与引导；已绑定任务可改绑其他授权项目；同一项目可被任意多个任务选择。
+  - 未绑定任务数量提醒；说明：`每个任务绑定一个项目；多个任务可以绑定同一个项目；未绑定项目的任务无法提交到峰巢。`
+  - 无「清空绑定」入口（要求每个任务绑定一个项目；后端 `PUT projectId=""` 仍可清除）。
+- **提交链路按任务绑定强制路由**：
+  - 单条提交（真实服务）：以 finding 所属任务的绑定项目为准，忽略请求中的其他项目；任务未绑定返回 `409 TASK_PROJECT_NOT_SET`。
+  - bulk-async（真实服务）：所有所选 finding 必须属于已绑定任务且绑定同一项目；未绑定 `409 TASK_PROJECT_NOT_SET`，跨项目 `409 TASK_PROJECT_MISMATCH`；无 finding 的显式漏洞提交必须带 `projectId`。
+  - autoSubmit：仅当任务有绑定项目时提交；未绑定则跳过并记录日志（不再用 default/单一项目回退）。
+  - `vulnhubTest` 未指定项目时改用第一个授权项目（不再用默认项目）。
+  - Findings 页提交 Dialog 新增任务绑定模式：项目由任务绑定派生且锁定选择；未绑定/多任务绑定不一致时禁止提交，展示原因 + 「去绑定任务项目」链接（`/function/vulnhub#projects`）。
+- 文档 §15.10；i18n：`vulnhub-projects-messages` 111 keys；`vulnhub-action` 新增 5 条任务绑定提示；settings 迁移提示更新（不再提默认项目）。
+- 验证：`go build ./...`；`go test ./server -run 'Vulnhub' -count=1` PASS；`npx tsc --noEmit` 0；`i18n.test.cjs` 14/14；`NEXT_EXPORT=1 npx next build` 0；`screen-pages` PASS。
+
+### 项目授权/默认提交迁入峰巢同步 + 任务级同步项目（v0.3.43-vulnhub.9，2026-12-24；默认项目部分已被 v10 删除）
 
 - **设置页精简**：`系统设置 → 峰巢对接` 移除「项目授权」「默认项目与提交行为」两块，仅保留连接/密钥/实例与状态、测试、熔断恢复；保存只发送 `base_url / api_key / instance_id / restart`，不再回写项目授权/默认提交/开关（避免旧设置页覆盖同步页最新配置）；页面给出「前往峰巢同步」链接（`/function/vulnhub#projects`）。
 - **峰巢同步新增「项目与任务」Tab**：`/function/vulnhub` 第三 Tab（`#projects` 锚点直达）：

@@ -74,6 +74,10 @@ interface VulnhubSubmitDialogProps {
   findings: Finding[];
   onSubmitted?: () => void;
   initialProjectId?: string;
+  /** Current task→project bindings from 峰巢同步 → 项目与任务. */
+  taskProjects?: Record<string, string>;
+  /** When true, the project is derived from the selected findings' tasks only. */
+  requireTaskProject?: boolean;
 }
 
 type VulnhubJobResultRow = NonNullable<VulnhubJob["results"]>[number];
@@ -422,6 +426,8 @@ export function VulnhubSubmitDialog({
   findings,
   onSubmitted,
   initialProjectId,
+  taskProjects,
+  requireTaskProject = false,
 }: VulnhubSubmitDialogProps) {
   const { t, liveT } = useLiveTranslation();
   const fieldId = React.useId();
@@ -469,8 +475,25 @@ export function VulnhubSubmitDialog({
   );
   const singleTarget = single ? targets[0] : undefined;
 
-  // Default selection: caller override first, then the configured default project,
-  // then the only available project when there is no ambiguity.
+  // Task ↔ project binding: every selected finding must belong to a task with
+  // exactly one bound project, and one submission can only target one project.
+  const taskProjectResolution = React.useMemo(() => {
+    if (!requireTaskProject) return { projectId: "", issue: "" as "" | "unbound" | "mixed" };
+    if (targets.length === 0) return { projectId: "", issue: "unbound" as const };
+    let shared = "";
+    for (const target of targets) {
+      const taskId = target.finding.task_id;
+      if (taskId === undefined || taskId === null) return { projectId: "", issue: "unbound" as const };
+      const project = (taskProjects?.[String(taskId)] ?? "").trim();
+      if (!project) return { projectId: "", issue: "unbound" as const };
+      if (!shared) shared = project;
+      else if (shared !== project) return { projectId: "", issue: "mixed" as const };
+    }
+    return { projectId: shared, issue: "" as "" | "unbound" | "mixed" };
+  }, [requireTaskProject, targets, taskProjects]);
+
+  // Default selection: task binding when required; otherwise caller override,
+  // then the configured default project / only available project.
   React.useEffect(() => {
     void findingsFingerprint;
     if (!open) {
@@ -515,12 +538,14 @@ export function VulnhubSubmitDialog({
         setStatusError(statusRes.reason);
         setMode("sequential");
       }
-      const preferred = (initialProjectId ?? "").trim() || (loadedStatus?.default_project_id ?? "").trim();
+      const preferred = requireTaskProject
+        ? taskProjectResolution.projectId
+        : (initialProjectId ?? "").trim() || (loadedStatus?.default_project_id ?? "").trim();
       if (preferred) {
         setProjectId(preferred);
-      } else if (loadedProjects.length === 1) {
+      } else if (!requireTaskProject && loadedProjects.length === 1) {
         setProjectId(loadedProjects[0].id);
-      } else if (loadedStatus?.project_ids?.length === 1 && loadedStatus.project_ids[0]) {
+      } else if (!requireTaskProject && loadedStatus?.project_ids?.length === 1 && loadedStatus.project_ids[0]) {
         setProjectId(loadedStatus.project_ids[0]);
       }
       setLoading(false);
@@ -528,7 +553,7 @@ export function VulnhubSubmitDialog({
     return () => {
       cancelled = true;
     };
-  }, [findingsFingerprint, initialProjectId, open]);
+  }, [findingsFingerprint, initialProjectId, open, requireTaskProject, taskProjectResolution.projectId]);
 
   const fallbackProjectIds = React.useMemo(() => {
     const ids: string[] = [];
@@ -537,9 +562,10 @@ export function VulnhubSubmitDialog({
       if (id && !ids.includes(id)) ids.push(id);
     };
     add(initialProjectId);
-    add(status?.default_project_id);
+    add(taskProjectResolution.projectId);
+    if (!requireTaskProject) add(status?.default_project_id);
     return ids;
-  }, [initialProjectId, status?.default_project_id]);
+  }, [initialProjectId, requireTaskProject, status?.default_project_id, taskProjectResolution.projectId]);
 
   const projectOptions = React.useMemo(() => {
     const items: Array<{ id: string; label: string; fallback: boolean }> = projects.map((project) => ({
@@ -553,7 +579,14 @@ export function VulnhubSubmitDialog({
     return items;
   }, [fallbackProjectIds, projects]);
 
-  const canSubmit = !loading && !submitting && Boolean(projectId) && targets.length > 0 && findings.length > 0;
+  const taskProjectBlocked = requireTaskProject && taskProjectResolution.issue !== "";
+  const canSubmit =
+    !loading &&
+    !submitting &&
+    Boolean(projectId) &&
+    !taskProjectBlocked &&
+    targets.length > 0 &&
+    findings.length > 0;
   const sequentialOk = sequentialRows.filter((row) => row.result).length;
   const sequentialFailed = sequentialRows.filter((row) => row.error).length;
   const bulkJobId = firstNonEmpty(bulkJob?.jobId, bulkResult?.jobId, bulkResult?.job_id, bulkResult?.job?.jobId);
@@ -844,8 +877,16 @@ export function VulnhubSubmitDialog({
           </Field>
 
           <Field>
-            <FieldLabel htmlFor={`${fieldId}-project`}>{t("vulnhubAction.submit.projectLabel")}</FieldLabel>
-            <Select value={projectId} onValueChange={setProjectId} disabled={loading || submitting}>
+            <FieldLabel htmlFor={`${fieldId}-project`}>
+              {requireTaskProject
+                ? t("vulnhubAction.submit.taskProjectLabel")
+                : t("vulnhubAction.submit.projectLabel")}
+            </FieldLabel>
+            <Select
+              value={projectId}
+              onValueChange={setProjectId}
+              disabled={loading || submitting || requireTaskProject}
+            >
               <SelectTrigger
                 id={`${fieldId}-project`}
                 className="w-full"
@@ -864,7 +905,28 @@ export function VulnhubSubmitDialog({
                 ))}
               </SelectContent>
             </Select>
-            {!loading && !projectId && projectOptions.length > 0 ? (
+            {requireTaskProject ? (
+              taskProjectBlocked ? (
+                <Alert variant="destructive" className="border-destructive/40 bg-destructive/5 px-2.5 py-2">
+                  <TriangleAlertIcon className="size-4" />
+                  <AlertDescription className="space-y-1 text-xs leading-relaxed">
+                    <p>
+                      {taskProjectResolution.issue === "mixed"
+                        ? t("vulnhubAction.submit.taskProjectMixed")
+                        : t("vulnhubAction.submit.taskProjectUnbound")}
+                    </p>
+                    <Link
+                      href="/function/vulnhub#projects"
+                      className="inline-flex items-center gap-1 font-medium underline underline-offset-2"
+                    >
+                      {t("vulnhubAction.submit.taskProjectBindAction")}
+                    </Link>
+                  </AlertDescription>
+                </Alert>
+              ) : (
+                <FieldDescription>{t("vulnhubAction.submit.taskProjectHint")}</FieldDescription>
+              )
+            ) : !loading && !projectId && projectOptions.length > 0 ? (
               <FieldDescription>{t("vulnhubAction.submit.projectRequired")}</FieldDescription>
             ) : null}
           </Field>
