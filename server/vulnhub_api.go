@@ -61,9 +61,18 @@ func (s *Server) vulnhubSubmitFinding(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// A task-level sync project overrides the default when the caller did not
-	// explicitly choose a project for this submission.
-	if strings.TrimSpace(req.ProjectID) == "" {
+	// Task ↔ project binding is authoritative: a real submission requires the
+	// finding's task to have exactly one bound sync project. No global default
+	// project fallback is used. (Handler-core unit tests without a Manager keep
+	// their injected/fake resolver behavior.)
+	if s.m != nil && s.m.pg != nil {
+		projectID, code, message := s.vulnhubTaskProjectResolutionForFindings(r.Context(), []int64{id})
+		if code != "" {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": message, "code": code})
+			return
+		}
+		req.ProjectID = projectID
+	} else if strings.TrimSpace(req.ProjectID) == "" {
 		req.ProjectID = s.vulnhubTaskProjectForFinding(r.Context(), id)
 	}
 	sub, err := s.newVulnhubSubmitter()
@@ -207,10 +216,9 @@ func (s *Server) vulnhubTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	projectID := strings.TrimSpace(req.ProjectID)
-	if projectID == "" {
-		projectID = sub.cfg.DefaultProjectID
-	}
-	if projectID == "" && len(sub.cfg.ProjectIDs) == 1 {
+	// Default project has been removed; connectivity testing targets the first
+	// authorized project when the caller does not name one explicitly.
+	if projectID == "" && len(sub.cfg.ProjectIDs) > 0 {
 		projectID = sub.cfg.ProjectIDs[0]
 	}
 	actor, err := sub.api.Status(r.Context())

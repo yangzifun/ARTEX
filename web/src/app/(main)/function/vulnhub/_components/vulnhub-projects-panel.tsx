@@ -48,11 +48,6 @@ import type {
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-/** Radix Select cannot use an empty string as an item value. */
-const DEFAULT_PROJECT_NONE = "__none__";
-/** Sentinel for "use the default project" in the per-task select. */
-const TASK_PROJECT_DEFAULT = "__default__";
-
 const MIN_TIMEOUT_SECONDS = 1;
 const MAX_TIMEOUT_SECONDS = 300;
 const DEFAULT_TIMEOUT_SECONDS = 30;
@@ -68,7 +63,6 @@ type BusyAction = "save" | "restart" | null;
 
 interface PolicyFormState {
   projectIds: string[];
-  defaultProjectId: string;
   autoSubmit: boolean;
   blockNewInRetest: boolean;
   bulkAsync: boolean;
@@ -78,7 +72,6 @@ interface PolicyFormState {
 
 const EMPTY_FORM: PolicyFormState = {
   projectIds: [],
-  defaultProjectId: "",
   autoSubmit: false,
   blockNewInRetest: true,
   bulkAsync: false,
@@ -109,12 +102,9 @@ function formFromSettings(settings: VulnhubSettings): PolicyFormState {
   const projectIds = Array.from(
     new Set(ids.map((id) => (typeof id === "string" ? id.trim() : "")).filter((id) => id !== "")),
   );
-  const rawDefault = (settings.default_project_id || "").trim();
-  const defaultProjectId = rawDefault !== "" && projectIds.includes(rawDefault) ? rawDefault : "";
   const timeout = Number(settings.timeout_seconds);
   return {
     projectIds,
-    defaultProjectId,
     autoSubmit: Boolean(settings.auto_submit),
     blockNewInRetest: settings.block_new_in_retest !== false,
     bulkAsync: Boolean(settings.bulk_async),
@@ -132,21 +122,23 @@ function sameForm(a: PolicyFormState, b: PolicyFormState): boolean {
     a.bulkAsync === b.bulkAsync &&
     a.scopeGuard === b.scopeGuard &&
     a.timeoutSeconds.trim() === b.timeoutSeconds.trim() &&
-    a.defaultProjectId === b.defaultProjectId &&
     aProjects.size === bProjects.size &&
     [...aProjects].every((id) => bProjects.has(id))
   );
 }
 
 /**
- * Only the project authorization and submission policy are sent here. The
+ * Only the project authorization and submission behavior are sent here. The
  * connection settings live on the separate VulnHub integration card and must
  * not be overwritten by a stale panel state.
  */
 function buildPayload(form: PolicyFormState, restart: boolean): VulnhubSettingsUpdate {
   return {
     project_ids: [...form.projectIds],
-    default_project_id: form.defaultProjectId,
+    // Legacy default-project field, kept only for migration: the default
+    // project was removed from the UI, so every save explicitly clears it and
+    // an unbound task can never fall back to a host-side default.
+    default_project_id: "",
     auto_submit: form.autoSubmit,
     block_new_in_retest: form.blockNewInRetest,
     bulk_async: form.bulkAsync,
@@ -310,10 +302,11 @@ function SettingRow({
 /**
  * VulnHub Sync → Projects & tasks.
  *
- * Owns project authorization, the default submission policy and the per-task
- * sync project mapping (multiple tasks may share the same project). The
+ * Owns project authorization, submission behavior and the per-task project
+ * binding (each task binds exactly one authorized project; multiple tasks may
+ * share the same project, and unbound tasks are never submitted). The
  * connection card keeps the URL / service key only; this panel never sends
- * those fields. Policy edits stay local until Save; a task mapping is saved as
+ * those fields. Policy edits stay local until Save; a task binding is saved as
  * soon as its select changes.
  */
 export function VulnhubProjectsPanel({
@@ -412,20 +405,29 @@ export function VulnhubProjectsPanel({
     !Number.isSafeInteger(timeoutNumber) ||
     timeoutNumber < MIN_TIMEOUT_SECONDS ||
     timeoutNumber > MAX_TIMEOUT_SECONDS;
-  const defaultProjectInvalid = form.defaultProjectId !== "" && !form.projectIds.includes(form.defaultProjectId);
   const formProblem = React.useMemo(() => {
     if (!settings) return null;
     if (!settings.configured) return t("vulnhubProjectsPanel.validation.unconfigured");
-    if (defaultProjectInvalid) return t("vulnhubProjectsPanel.validation.defaultProject");
     if (timeoutInvalid) return t("vulnhubProjectsPanel.validation.timeout");
     return null;
-  }, [settings, defaultProjectInvalid, timeoutInvalid, t]);
+  }, [settings, timeoutInvalid, t]);
 
   const allListedSelected = projects.length > 0 && projects.every((project) => form.projectIds.includes(project.id));
   const showProjectCount = projects.length > 0 || (orphanProjectIds.length > 0 && !projectsLoading);
   const showOrphanProjects = orphanProjectIds.length > 0 && (projects.length > 0 || !projectsLoading);
   const configError = (settings?.config_error ?? "").trim();
   const taskInitialLoading = (tasksLoading && !tasksLoaded) || (taskProjectsLoading && !taskProjectsLoaded);
+  const unboundTaskCount = React.useMemo(() => {
+    const authorized = new Set(authorizedProjectIds);
+    let count = 0;
+    for (const task of tasks) {
+      const taskId = String(task.id);
+      const draft = taskDrafts[taskId];
+      const raw = draft ?? taskProjects[taskId] ?? "";
+      if (raw === "" || !authorized.has(raw)) count += 1;
+    }
+    return count;
+  }, [tasks, authorizedProjectIds, taskProjects, taskDrafts]);
 
   const applySettings = React.useCallback((next: VulnhubSettings) => {
     setSettings(next);
@@ -661,13 +663,7 @@ export function VulnhubProjectsPanel({
       } else {
         nextIds = prev.projectIds.filter((item) => item !== projectId);
       }
-      return {
-        ...prev,
-        projectIds: nextIds,
-        // A default project must stay inside the selected set; clear it when deselected.
-        defaultProjectId:
-          prev.defaultProjectId !== "" && nextIds.includes(prev.defaultProjectId) ? prev.defaultProjectId : "",
-      };
+      return { ...prev, projectIds: nextIds };
     });
     setFormError(null);
   };
@@ -684,15 +680,7 @@ export function VulnhubProjectsPanel({
   };
 
   const clearAllProjects = () => {
-    setForm((prev) => ({ ...prev, projectIds: [], defaultProjectId: "" }));
-    setFormError(null);
-  };
-
-  const handleDefaultProjectChange = (value: string) => {
-    setForm((prev) => ({
-      ...prev,
-      defaultProjectId: value !== DEFAULT_PROJECT_NONE && prev.projectIds.includes(value) ? value : "",
-    }));
+    setForm((prev) => ({ ...prev, projectIds: [] }));
     setFormError(null);
   };
 
@@ -745,13 +733,12 @@ export function VulnhubProjectsPanel({
     const taskId = String(task.id);
     if (savingTasks[taskId]) return;
     const taskLabel = taskDisplayName(task);
+    const nextProjectId = requestedProjectId.trim();
+    if (nextProjectId === "" || !authorizedProjectIds.includes(nextProjectId)) return;
     const stored = taskProjects[taskId] ?? "";
     const draft = taskDrafts[taskId];
     const currentRaw = draft ?? stored;
-    const currentEffective = authorizedProjectIds.includes(currentRaw) ? currentRaw : "";
-    const nextProjectId = requestedProjectId.trim();
-    if (nextProjectId === currentEffective) return;
-    if (nextProjectId !== "" && !authorizedProjectIds.includes(nextProjectId)) return;
+    if (nextProjectId === currentRaw) return;
 
     setTaskDrafts((prev) => ({ ...prev, [taskId]: nextProjectId }));
     setSavingTasks((prev) => ({ ...prev, [taskId]: true }));
@@ -761,16 +748,12 @@ export function VulnhubProjectsPanel({
       setTaskProjects(result.task_projects ?? {});
       setTaskProjectsLoaded(true);
       setTaskProjectsError(null);
-      if (nextProjectId !== "") {
-        toast.success(
-          liveT("vulnhubProjectsPanel.tasks.saved", {
-            task: taskLabel,
-            project: projectLabelForId(nextProjectId),
-          }),
-        );
-      } else {
-        toast.success(liveT("vulnhubProjectsPanel.tasks.cleared", { task: taskLabel }));
-      }
+      toast.success(
+        liveT("vulnhubProjectsPanel.tasks.saved", {
+          task: taskLabel,
+          project: projectLabelForId(nextProjectId),
+        }),
+      );
     } catch (error) {
       if (!aliveRef.current) return;
       toast.error(
@@ -1142,7 +1125,7 @@ export function VulnhubProjectsPanel({
 
               <Separator />
 
-              {/* ---- Default submission policy ---- */}
+              {/* ---- Submission behavior ---- */}
               <section className="space-y-3" aria-labelledby="vulnhub-projects-policy-heading">
                 <SectionHeading
                   id="vulnhub-projects-policy-heading"
@@ -1152,50 +1135,6 @@ export function VulnhubProjectsPanel({
                 />
 
                 <div className="divide-y">
-                  <SettingRow
-                    htmlFor="vulnhub-default-project"
-                    title={t("vulnhubProjectsPanel.defaultProject.label")}
-                    description={
-                      form.projectIds.length === 0
-                        ? t("vulnhubProjectsPanel.defaultProject.noProjects")
-                        : t("vulnhubProjectsPanel.defaultProject.help")
-                    }
-                    descriptionId="vulnhub-default-project-help"
-                    error={defaultProjectInvalid ? t("vulnhubProjectsPanel.validation.defaultProject") : undefined}
-                    errorId="vulnhub-default-project-error"
-                    control={
-                      <Select
-                        value={form.defaultProjectId || DEFAULT_PROJECT_NONE}
-                        onValueChange={handleDefaultProjectChange}
-                        disabled={!canEditPolicy || form.projectIds.length === 0}
-                      >
-                        <SelectTrigger
-                          id="vulnhub-default-project"
-                          className="w-full sm:w-72"
-                          aria-label={t("vulnhubProjectsPanel.defaultProject.label")}
-                          aria-describedby={
-                            defaultProjectInvalid
-                              ? "vulnhub-default-project-help vulnhub-default-project-error"
-                              : "vulnhub-default-project-help"
-                          }
-                          aria-invalid={defaultProjectInvalid || undefined}
-                        >
-                          <SelectValue placeholder={t("vulnhubProjectsPanel.defaultProject.placeholder")} />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value={DEFAULT_PROJECT_NONE}>
-                            {t("vulnhubProjectsPanel.defaultProject.none")}
-                          </SelectItem>
-                          {form.projectIds.map((projectId) => (
-                            <SelectItem key={projectId} value={projectId}>
-                              {projectLabelForId(projectId)}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    }
-                  />
-
                   <SettingRow
                     htmlFor="vulnhub-auto-submit"
                     title={t("vulnhubProjectsPanel.autoSubmit.label")}
@@ -1436,11 +1375,6 @@ export function VulnhubProjectsPanel({
                 </Button>
               </div>
 
-              <p className="flex items-start gap-1.5 rounded-lg border border-dashed bg-muted/20 px-3 py-2 text-muted-foreground text-xs leading-relaxed">
-                <InfoIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-                <span>{t("vulnhubProjectsPanel.tasks.shareNote")}</span>
-              </p>
-
               {scopeDirty && configured ? (
                 <p className="flex items-start gap-1.5 rounded-lg border border-sky-500/30 bg-sky-500/5 px-3 py-2 text-sky-900 text-xs leading-relaxed dark:text-sky-100">
                   <InfoIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
@@ -1453,6 +1387,16 @@ export function VulnhubProjectsPanel({
                   <TriangleAlertIcon />
                   <AlertDescription className="text-amber-900/80 dark:text-amber-100/80">
                     {t("vulnhubProjectsPanel.tasks.noAuthorized")}
+                  </AlertDescription>
+                </Alert>
+              ) : null}
+
+              {!taskInitialLoading && taskProjectsLoaded && unboundTaskCount > 0 ? (
+                <Alert className="border-amber-500/40 bg-amber-500/10 text-amber-900 dark:text-amber-100 [&>svg]:text-amber-600 dark:[&>svg]:text-amber-300">
+                  <TriangleAlertIcon />
+                  <AlertTitle>{t("vulnhubProjectsPanel.tasks.unboundTitle", { count: unboundTaskCount })}</AlertTitle>
+                  <AlertDescription className="text-amber-900/80 dark:text-amber-100/80">
+                    {t("vulnhubProjectsPanel.tasks.unboundWarning")}
                   </AlertDescription>
                 </Alert>
               ) : null}
@@ -1556,7 +1500,8 @@ export function VulnhubProjectsPanel({
                       const draft = taskDrafts[taskId];
                       const raw = draft ?? stored;
                       const isStale = raw !== "" && !authorizedProjectIds.includes(raw);
-                      const selected = raw !== "" && !isStale ? raw : TASK_PROJECT_DEFAULT;
+                      const selected = raw !== "" && !isStale ? raw : "";
+                      const isUnbound = selected === "";
                       const rowSaving = Boolean(savingTasks[taskId]);
                       const selectDisabled = !canEditTask || authorizedProjectIds.length === 0 || rowSaving;
                       return (
@@ -1591,10 +1536,7 @@ export function VulnhubProjectsPanel({
                             <div className="flex items-center gap-2">
                               <Select
                                 value={selected}
-                                onValueChange={(value) => {
-                                  const nextProjectId = value === TASK_PROJECT_DEFAULT ? "" : value;
-                                  void changeTaskProject(task, nextProjectId);
-                                }}
+                                onValueChange={(value) => void changeTaskProject(task, value)}
                                 disabled={selectDisabled}
                               >
                                 <SelectTrigger
@@ -1603,12 +1545,9 @@ export function VulnhubProjectsPanel({
                                   aria-label={t("vulnhubProjectsPanel.tasks.selectLabel", { task: label })}
                                   aria-busy={rowSaving || undefined}
                                 >
-                                  <SelectValue placeholder={t("vulnhubProjectsPanel.tasks.selectPlaceholder")} />
+                                  <SelectValue placeholder={t("vulnhubProjectsPanel.tasks.unboundPlaceholder")} />
                                 </SelectTrigger>
                                 <SelectContent>
-                                  <SelectItem value={TASK_PROJECT_DEFAULT}>
-                                    {t("vulnhubProjectsPanel.tasks.useDefault")}
-                                  </SelectItem>
                                   {authorizedProjectIds.map((projectId) => (
                                     <SelectItem key={projectId} value={projectId}>
                                       {projectLabelForId(projectId)}
@@ -1630,6 +1569,11 @@ export function VulnhubProjectsPanel({
                             {isStale ? (
                               <p className="max-w-72 text-amber-700 text-xs leading-relaxed sm:text-right dark:text-amber-400">
                                 {t("vulnhubProjectsPanel.tasks.staleHint")}
+                              </p>
+                            ) : null}
+                            {!isStale && isUnbound && authorizedProjectIds.length > 0 ? (
+                              <p className="max-w-72 text-muted-foreground text-xs leading-relaxed sm:text-right">
+                                {t("vulnhubProjectsPanel.tasks.pickProjectHint")}
                               </p>
                             ) : null}
                           </div>

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log"
-	"strings"
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
@@ -47,16 +46,11 @@ func (s *Server) kickVulnhubAuto(findingID int64, trigger string) {
 	if err != nil || !cfg.Configured() || !cfg.AutoSubmit {
 		return
 	}
-	projectID := strings.TrimSpace(cfg.DefaultProjectID)
-	if projectID == "" && len(cfg.ProjectIDs) == 1 {
-		projectID = cfg.ProjectIDs[0]
-	}
-	// A task-specific sync project takes precedence over the global default.
-	if taskProject := s.vulnhubTaskProjectForFinding(context.Background(), findingID); taskProject != "" {
-		projectID = taskProject
-	}
+	// No global default project: auto-submit only runs when the finding's task
+	// has an explicit, authorized project binding.
+	projectID := s.vulnhubTaskProjectForFinding(context.Background(), findingID)
 	if projectID == "" {
-		log.Printf("[vulnhub] autoSubmit enabled but no defaultProjectId/single projectIds; skip finding #%d", findingID)
+		log.Printf("[vulnhub] autoSubmit enabled but task has no VulnHub sync project; skip finding #%d (bind one in VulnHub Sync → Projects & tasks)", findingID)
 		return
 	}
 	go func() {

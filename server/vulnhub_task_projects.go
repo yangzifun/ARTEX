@@ -114,35 +114,50 @@ func (s *Server) vulnhubTaskProjectForFinding(ctx context.Context, findingID int
 	return s.vulnhubTaskProjectForTask(ctx, strconv.FormatInt(*f.TaskID, 10))
 }
 
-// vulnhubSharedTaskProjectForFindings returns a task project only when every
-// listed finding belongs to a task with the same non-empty override. Mixed
-// tasks (or any unmapped task) fall back to the default project.
-func (s *Server) vulnhubSharedTaskProjectForFindings(ctx context.Context, findingIDs []int64) string {
-	if len(findingIDs) == 0 || s == nil || s.m == nil || s.m.pg == nil {
-		return ""
+// vulnhubTaskProjectResolutionForFindings resolves the single bound project
+// shared by all listed findings. Every task must have exactly one binding;
+// several tasks may bind the same project. "unbound" and "mixed" are distinct
+// so HTTP handlers/UI can tell the operator what to fix.
+func (s *Server) vulnhubTaskProjectResolutionForFindings(ctx context.Context, findingIDs []int64) (projectID, code, message string) {
+	if len(findingIDs) == 0 {
+		return "", "", ""
+	}
+	if s == nil || s.m == nil || s.m.pg == nil {
+		return "", "", ""
 	}
 	shared := ""
 	for _, findingID := range findingIDs {
 		if findingID <= 0 {
-			return ""
+			return "", "TASK_PROJECT_NOT_SET", "finding has no task sync project binding"
 		}
 		f, err := s.m.pg.GetFinding(findingID)
 		if err != nil || f == nil || f.TaskID == nil {
-			return ""
+			return "", "TASK_PROJECT_NOT_SET", "finding has no task sync project binding (bind a project in VulnHub Sync → Projects & tasks)"
 		}
-		p := s.vulnhubTaskProjectForTask(ctx, strconv.FormatInt(*f.TaskID, 10))
+		taskID := strconv.FormatInt(*f.TaskID, 10)
+		p := s.vulnhubTaskProjectForTask(ctx, taskID)
 		if p == "" {
-			return ""
+			return "", "TASK_PROJECT_NOT_SET", "task " + taskID + " has no VulnHub sync project binding (bind one in VulnHub Sync → Projects & tasks)"
 		}
 		if shared == "" {
 			shared = p
 			continue
 		}
 		if shared != p {
-			return ""
+			return "", "TASK_PROJECT_MISMATCH", "selected findings belong to tasks bound to different projects; submit them per project"
 		}
 	}
-	return shared
+	return shared, "", ""
+}
+
+// vulnhubSharedTaskProjectForFindings returns a task project only when every
+// listed finding belongs to a task with the same non-empty binding.
+func (s *Server) vulnhubSharedTaskProjectForFindings(ctx context.Context, findingIDs []int64) string {
+	p, code, _ := s.vulnhubTaskProjectResolutionForFindings(ctx, findingIDs)
+	if code != "" {
+		return ""
+	}
+	return p
 }
 
 func writeVulnhubTaskProjectsError(w http.ResponseWriter, status int, code, message string) {
@@ -165,10 +180,9 @@ func (s *Server) vulnhubTaskProjectsGet(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":                 true,
-		"task_projects":      vulnhubTaskProjectsFiltered(m, cfg.ProjectIDs),
-		"project_ids":        cfg.ProjectIDs,
-		"default_project_id": cfg.DefaultProjectID,
+		"ok":            true,
+		"task_projects": vulnhubTaskProjectsFiltered(m, cfg.ProjectIDs),
+		"project_ids":   cfg.ProjectIDs,
 	})
 }
 
@@ -234,11 +248,10 @@ func (s *Server) vulnhubTaskProjectPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":                 true,
-		"task_id":            taskID,
-		"project_id":         projectID,
-		"task_projects":      vulnhubTaskProjectsFiltered(m, cfg.ProjectIDs),
-		"project_ids":        cfg.ProjectIDs,
-		"default_project_id": cfg.DefaultProjectID,
+		"ok":            true,
+		"task_id":       taskID,
+		"project_id":    projectID,
+		"task_projects": vulnhubTaskProjectsFiltered(m, cfg.ProjectIDs),
+		"project_ids":   cfg.ProjectIDs,
 	})
 }

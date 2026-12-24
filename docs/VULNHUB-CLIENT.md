@@ -531,3 +531,18 @@ ARTEX 控制台 **系统配置** 左侧目录新增独立子页面 **峰巢对�
   - `POST /api/vulnhub/vulns/bulk-async`：未显式 `projectId` 且全部 finding 属于同一任务且有同一任务项目时使用之；混任务/有未映射任务回退默认项目。
   - Findings 页单条/批量提交 Dialog 预选 `initialProjectId`：单条取任务项目；多选仅当全部相同任务项目；否则默认。
 - **验证**：`go build ./...`；`go test ./server -run 'VulnhubTaskProjects|Vulnhub' -count=1`；`go test ./server -run 'VulnhubTaskProjects'`（多任务共享同项目过滤）；`npx tsc --noEmit` 0；i18n 14/14；`NEXT_EXPORT=1 npx next build` 0；`screen-pages` PASS。
+
+### 15.10 删除默认项目 → 任务 ↔ 项目绑定（v0.3.43-vulnhub.10）
+
+- **默认项目已删除**：`峰巢同步 → 项目与任务 → 提交行为` 不再有「默认项目」选择；策略表单/校验/脏检查均移除 defaultProjectId；只保留 auto_submit、block_new_in_retest、bulk_async、scope_guard、timeout。策略保存总是附带 `default_project_id: ""` 清除历史值（兼容旧 config 字段），205 config 的 `vulnhub.defaultProjectId` 已清零。**提交链路不再回退默认项目**。
+- **任务 ↔ 项目**：
+  - 每个任务绑定一个已授权项目（`settings.vulnhub_task_projects` 中 taskID→projectID）；**多个任务可绑定同一个项目**；未绑定任务显示「未绑定项目」并提示无法提交；任务列表给出未绑定数量提醒；已绑定任务可改绑其他授权项目（不提供清空入口，后端 PUT `projectId=""` 仍可清除）。
+  - 任务项目列表只来自已保存的授权项目集合；新增任务/改授权后需回来绑定。
+- **提交/自动提交/bulk 强制任务绑定**：
+  - 单条 `POST /api/exploration/findings/{id}/vulnhub/submit`（真实服务）：以 finding 所属任务的绑定项目为准（请求中的 projectId 不覆盖绑定）；任务未绑定 → `409 {"code":"TASK_PROJECT_NOT_SET"}`。
+  - `POST /api/vulnhub/vulns/bulk-async`（真实服务，带 findingIds）：全部 finding 必须属于已绑定任务且绑定同一项目，否则 `409 TASK_PROJECT_NOT_SET`（有未绑定）或 `409 TASK_PROJECT_MISMATCH`（跨项目，需分项目分批）；无 finding 的显式漏洞批量必须带 `projectId`。
+  - 自动提交 `kickVulnhubAuto`：仅任务有绑定项目才提交；未绑定则记录日志跳过（不再 default / 单项目回退）。
+  - `POST /api/vulnhub/test`：未指定 projectId 时测试第一个授权项目（不再读取默认项目）。
+  - 兼容：`resolveProject` 的旧默认/单项目回退仍供 handler-core 测试与历史只读接口使用，但真实服务器上的上述提交入口已由任务绑定短路，不会落到默认项目。
+- **Findings 提交 Dialog**：新增 props `taskProjects` + `requireTaskProject`；项目由所选 finding 的任务绑定派生并锁定（Select disabled）；未绑定 → 提示先去绑定；多任务绑定不同项目 → 提示按项目分批；两种状态均禁用提交并给出 `/function/vulnhub#projects` 链接。项目选择不再回退默认项目。
+- **验证**：`go build ./...`；`go test ./server -run 'Vulnhub' -count=1` PASS；`tsc` 0；i18n 14/14；Next build 0；`screen-pages` PASS。

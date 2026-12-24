@@ -134,9 +134,24 @@ func (s *Server) handleVulnhubBulkSubmit(w http.ResponseWriter, r *http.Request,
 		writeVulnhubBulkError(w, derr)
 		return
 	}
-	// If every selected finding's task maps to the same sync project and the
-	// caller omitted projectId, use that task project instead of the default.
-	if strings.TrimSpace(req.ProjectID) == "" {
+	// Task ↔ project binding is authoritative on a real server: every selected
+	// finding must belong to a task with a bound project, and all selected
+	// findings in one bulk request must share that project. Mixed/unbound
+	// selections are rejected so the caller can split them per project.
+	if s.m != nil && s.m.pg != nil {
+		if len(req.FindingIDs) > 0 {
+			projectID, code, message := s.vulnhubTaskProjectResolutionForFindings(r.Context(), req.FindingIDs)
+			if code != "" {
+				writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": message, "code": code})
+				return
+			}
+			req.ProjectID = projectID
+		} else if strings.TrimSpace(req.ProjectID) == "" {
+			writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "projectId is required for explicit vulnerability submissions without findings", "code": "TASK_PROJECT_NOT_SET"})
+			return
+		}
+	} else if strings.TrimSpace(req.ProjectID) == "" {
+		// Handler-core tests (no Manager) keep the previous shared-mapping hint.
 		if taskProject := s.vulnhubSharedTaskProjectForFindings(r.Context(), req.FindingIDs); taskProject != "" {
 			req.ProjectID = taskProject
 		}

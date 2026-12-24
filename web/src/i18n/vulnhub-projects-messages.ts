@@ -1,9 +1,9 @@
-// Translation keys for 峰巢同步 → 项目与任务 (project authorization, default submission policy, per-task sync projects).
+// Translation keys for 峰巢同步 → 项目与任务 (project authorization, submission behavior, per-task project binding).
 export const vulnhubProjectsMessages: Record<string, readonly [string, string]> = {
   "vulnhubProjectsPanel.title": ["项目与任务", "Projects & tasks"],
   "vulnhubProjectsPanel.description": [
-    "管理峰巢项目授权、默认提交策略，并为每个任务指定同步项目。",
-    "Manage VulnHub project authorization, the default submission policy and the sync project for each task.",
+    "管理峰巢项目授权、提交行为，并为每个任务绑定同步项目。",
+    "Manage VulnHub project authorization, submission behavior and the sync project bound to each task.",
   ],
   "vulnhubProjectsPanel.badge.configured": ["已配置", "Configured"],
   "vulnhubProjectsPanel.badge.unconfigured": ["未配置", "Not configured"],
@@ -24,8 +24,8 @@ export const vulnhubProjectsMessages: Record<string, readonly [string, string]> 
   "vulnhubProjectsPanel.updatedAt": ["最近刷新：{{time}}", "Last refreshed: {{time}}"],
   "vulnhubProjectsPanel.unconfiguredTitle": ["峰巢连接尚未配置", "VulnHub connection is not configured"],
   "vulnhubProjectsPanel.unconfiguredBody": [
-    "请先在系统设置 → 峰巢对接 中保存峰巢地址与服务密钥；完成连接配置后才能选择授权项目、调整提交策略并为任务指定同步项目。",
-    "Save the VulnHub URL and service key under System settings → VulnHub integration first. Project authorization, submission policy and task sync projects can be edited once the connection is configured.",
+    "请先在系统设置 → 峰巢对接 中保存峰巢地址与服务密钥；完成连接配置后才能选择授权项目、调整提交行为并为任务绑定同步项目。",
+    "Save the VulnHub URL and service key under System settings → VulnHub integration first. Project authorization, submission behavior and task sync projects can be edited once the connection is configured.",
   ],
   "vulnhubProjectsPanel.openConnectionSettings": ["前往峰巢对接设置", "Open VulnHub settings"],
   "vulnhubProjectsPanel.configErrorTitle": ["峰巢配置异常", "VulnHub configuration error"],
@@ -39,8 +39,8 @@ export const vulnhubProjectsMessages: Record<string, readonly [string, string]> 
 
   "vulnhubProjectsPanel.projects.title": ["项目授权", "Project authorization"],
   "vulnhubProjectsPanel.projects.description": [
-    "选择允许 ARTEX 提交漏洞的目标项目。保存后生效；修改授权范围需重启 ARTEX。",
-    "Choose the projects ARTEX may submit findings to. Changes are saved immediately; changing the authorized scope requires an ARTEX restart.",
+    "选择允许 ARTEX 提交漏洞的目标项目；任务只能绑定这些授权项目。保存后生效；修改授权范围需重启 ARTEX。",
+    "Choose the projects ARTEX may submit findings to; tasks can only bind to these authorized projects. Changes are saved immediately; changing the authorized scope requires an ARTEX restart.",
   ],
   "vulnhubProjectsPanel.projects.note": [
     "仅列出当前密钥已授权的项目；新增授权请到峰巢「认证管理 → API 管理 → ARTEX API」。",
@@ -91,21 +91,10 @@ export const vulnhubProjectsMessages: Record<string, readonly [string, string]> 
   "vulnhubProjectsPanel.phase.draft": ["草稿", "Draft"],
   "vulnhubProjectsPanel.phase.closed": ["已关闭", "Closed"],
 
-  "vulnhubProjectsPanel.policy.title": ["默认提交行为", "Default submission policy"],
+  "vulnhubProjectsPanel.policy.title": ["提交行为", "Submission behavior"],
   "vulnhubProjectsPanel.policy.description": [
-    "控制默认提交项目、自动提交开关、复测拦截、批量异步、范围守卫与请求超时。",
-    "Control the default submission project, auto-submit switches, retest blocking, async bulk submission, scope guard and request timeout.",
-  ],
-  "vulnhubProjectsPanel.defaultProject.label": ["默认项目", "Default project"],
-  "vulnhubProjectsPanel.defaultProject.none": ["不指定", "Not specified"],
-  "vulnhubProjectsPanel.defaultProject.placeholder": ["选择默认项目", "Choose a default project"],
-  "vulnhubProjectsPanel.defaultProject.help": [
-    "任务或请求未显式指定项目时使用；只能从上方已选授权项目中选择。",
-    "Used when a task or request does not explicitly specify a project. Must be one of the selected projects above.",
-  ],
-  "vulnhubProjectsPanel.defaultProject.noProjects": [
-    "请先在上方选择至少一个授权项目，再指定默认项目。",
-    "Select at least one authorized project above before choosing a default project.",
+    "控制自动提交开关、复测拦截、批量异步、范围守卫与请求超时。",
+    "Control auto-submit switches, retest blocking, async bulk submission, scope guard and request timeout.",
   ],
   "vulnhubProjectsPanel.autoSubmit.label": ["自动提交初测发现", "Automatically submit initial findings"],
   "vulnhubProjectsPanel.autoSubmit.help": [
@@ -134,10 +123,6 @@ export const vulnhubProjectsMessages: Record<string, readonly [string, string]> 
     "Timeout for VulnHub API calls, from 1 to 300 seconds (default 30).",
   ],
   "vulnhubProjectsPanel.timeout.unit": ["秒", "seconds"],
-  "vulnhubProjectsPanel.validation.defaultProject": [
-    "默认项目必须是已选授权项目之一",
-    "The default project must be one of the selected projects",
-  ],
   "vulnhubProjectsPanel.validation.timeout": [
     "请求超时必须是 1–300 之间的整数",
     "Timeout must be a whole number between 1 and 300",
@@ -154,7 +139,10 @@ export const vulnhubProjectsMessages: Record<string, readonly [string, string]> 
     "Save the current settings and restart ARTEX immediately; this restarts even when nothing changed.",
   ],
   "vulnhubProjectsPanel.savingAndRestarting": ["正在保存并重启…", "Saving and restarting…"],
-  "vulnhubProjectsPanel.saveSuccess": ["项目与提交策略已保存", "Project and submission policy saved"],
+  "vulnhubProjectsPanel.saveSuccess": [
+    "项目授权与提交行为已保存",
+    "Project authorization and submission behavior saved",
+  ],
   "vulnhubProjectsPanel.savedRestartRequired": [
     "已保存，项目授权或范围守卫修改需重启 ARTEX 后生效",
     "Saved. Restart ARTEX for the project authorization or scope guard changes to take effect.",
@@ -191,12 +179,8 @@ export const vulnhubProjectsMessages: Record<string, readonly [string, string]> 
 
   "vulnhubProjectsPanel.tasks.title": ["任务同步项目", "Per-task sync projects"],
   "vulnhubProjectsPanel.tasks.description": [
-    "为任务指定同步到峰巢的项目；多个任务可以同时使用同一个项目；未指定的任务使用默认项目；任务项目优先于默认项目。",
-    "Choose the VulnHub project each task syncs to. Multiple tasks can use the same project at the same time; tasks without an override use the default project, and a task-level project takes precedence over the default.",
-  ],
-  "vulnhubProjectsPanel.tasks.shareNote": [
-    "多个任务可以同时选择同一个项目，互不影响，不要求一个项目只对应一个任务。",
-    "Multiple tasks may share the same project at the same time; a project does not need to be exclusive to one task.",
+    "每个任务绑定一个项目；多个任务可以绑定同一个项目；未绑定项目的任务无法提交到峰巢。",
+    "Each task is bound to one project. Multiple tasks can be bound to the same project. Tasks without a bound project cannot be submitted to VulnHub.",
   ],
   "vulnhubProjectsPanel.tasks.loading": ["正在加载任务与项目映射…", "Loading tasks and project mappings…"],
   "vulnhubProjectsPanel.tasks.loadFailedTitle": ["任务列表加载失败", "Could not load tasks"],
@@ -215,32 +199,36 @@ export const vulnhubProjectsMessages: Record<string, readonly [string, string]> 
   "vulnhubProjectsPanel.tasks.count": ["任务数：{{count}}", "Tasks: {{count}}"],
   "vulnhubProjectsPanel.tasks.empty": ["暂无任务", "No tasks yet"],
   "vulnhubProjectsPanel.tasks.emptyHint": [
-    "请先在「任务」页创建任务，再回来为它指定同步项目。",
-    "Create a task on the Tasks page first, then come back to assign its sync project.",
+    "请先在「任务」页创建任务，再回来为每个任务选择一个项目。",
+    "Create tasks on the Tasks page first, then come back to choose a project for each task.",
   ],
   "vulnhubProjectsPanel.tasks.selectLabel": ["{{task}} 的同步项目", "Sync project for {{task}}"],
-  "vulnhubProjectsPanel.tasks.useDefault": ["使用默认项目", "Use default project"],
-  "vulnhubProjectsPanel.tasks.selectPlaceholder": ["选择同步项目", "Choose a sync project"],
+  "vulnhubProjectsPanel.tasks.unboundPlaceholder": ["未绑定项目", "No project bound"],
+  "vulnhubProjectsPanel.tasks.unboundTitle": [
+    "未绑定项目的任务：{{count}} 个",
+    "Tasks without a bound project: {{count}}",
+  ],
+  "vulnhubProjectsPanel.tasks.unboundWarning": [
+    "未绑定项目的任务无法提交到峰巢。",
+    "Tasks without a bound project cannot be submitted to VulnHub.",
+  ],
+  "vulnhubProjectsPanel.tasks.pickProjectHint": ["请为该任务选择一个项目", "Choose a project for this task"],
   "vulnhubProjectsPanel.tasks.noAuthorized": [
-    "当前没有已授权的项目；请先在上方选择并保存项目授权，再为任务指定同步项目。",
-    "No projects are authorized yet. Select and save project authorization above before choosing a task sync project.",
+    "当前没有已授权的项目；请先在上方选择并保存项目授权，再为任务选择项目。",
+    "No projects are authorized yet. Select and save project authorization above before choosing a project for a task.",
   ],
   "vulnhubProjectsPanel.tasks.unsavedScopeHint": [
-    "项目授权有未保存的修改；任务同步项目下拉仍使用已保存的授权项目，保存项目授权后才会更新。",
-    "Project authorization has unsaved changes. The task sync project lists still use the saved authorization; save it to update them.",
+    "项目授权有未保存的修改；任务项目下拉仍使用已保存的授权项目，保存项目授权后才会更新。",
+    "Project authorization has unsaved changes. The task project lists still use the saved authorization; save it to update them.",
   ],
   "vulnhubProjectsPanel.tasks.staleHint": [
-    "该项目不在当前已授权项目中，已按「使用默认项目」处理，请重新选择。",
-    "This project is no longer authorized, so it is treated as “Use default project”. Choose it again.",
+    "该项目不在当前已授权项目中，当前视为未绑定项目，请重新选择一个项目。",
+    "This project is no longer authorized and is treated as unbound. Choose an authorized project.",
   ],
   "vulnhubProjectsPanel.tasks.savingRow": ["正在保存…", "Saving…"],
   "vulnhubProjectsPanel.tasks.saved": [
     "任务「{{task}}」将同步到 {{project}}",
     "Task “{{task}}” will sync to {{project}}",
-  ],
-  "vulnhubProjectsPanel.tasks.cleared": [
-    "任务「{{task}}」已改为使用默认项目",
-    "Task “{{task}}” now uses the default project",
   ],
   "vulnhubProjectsPanel.tasks.saveFailed": [
     "保存任务「{{task}}」的同步项目失败：{{message}}",
