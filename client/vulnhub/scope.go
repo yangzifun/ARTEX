@@ -65,6 +65,15 @@ func listProjectScopePages[T any](ctx context.Context, c *Client, projectID, suf
 	}
 	out := make([]T, 0)
 	for page := 1; page <= scopeMaxPages; page++ {
+		// Pace every scope page request. A project can have a dozen target pages
+		// and the loader walks all projects sequentially; without this pause the
+		// whole load reaches VulnHub as a >40 req/s burst, which triggers its
+		// SafeLine "access too fast" human-verification challenge (HTTP 468).
+		if c.scopeRequestInterval > 0 {
+			if err := c.sleep(ctx, c.scopeRequestInterval); err != nil {
+				return nil, fmt.Errorf("vulnhub: list %s page %d: %w", strings.TrimPrefix(suffix, "/"), page, err)
+			}
+		}
 		q := url.Values{}
 		q.Set("page", strconv.Itoa(page))
 		q.Set("pageSize", strconv.Itoa(pageSize))

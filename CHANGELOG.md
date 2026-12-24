@@ -57,6 +57,14 @@
   - **修复**：`client/vulnhub.Status` 改用 `POST /artex/heartbeat` 并映射为 ARTEX actor（平台 `/auth/me` 仅 JWT，服务密钥恒 401，之前「测试连接」会 502）；`restart_required` 对 base_url 做归一化比较（保存未改动的设置不再误报需重启）。
 - **测试/构建**：`client/vulnhub` 全绿（含 ListProjects 6 项）；`server -run 'Vulnhub|SelfUpdateDisabled|...'` 全绿（含 settings 16 项：round-trip/掩码/未知键保留/0600/验证/重启语义/项目分页）；`i18n.test.cjs` 14/14；`npx tsc --noEmit` 0；`NEXT_EXPORT=1 npx next build` 0（36 静态页）；`go build ./...`、`go vet` 0。注：`npm run test:i18n` 仍有一个干净基线可复现的既有 `screen-pages` intelligence 用例失败（与本次无关）。
 
+### 峰巢对接：去除出口 IP + 范围加载限速，避免 WAF 468（v0.3.43-vulnhub.6，2026-12-24）
+
+- **设置页删除「出口 IP」**：连接状态卡不再展示 `heartbeat.egress_ip`（同步移除 `settings.vulnhub.status.egressIp` 中英文 key；状态接口字段保留，仅隐藏展示）。
+- **WAF 468 根因**：`LoadProjectScope` 按项目顺序、无间隔地拉取 18 个项目的 targets/assets（实测 48–49 个请求/1–2 秒、每分钟约 48 次），在 10:10/10:15/10:16/10:21 连续突发后，SafeLine（10.0.1.120，`SafeLine-CE/v9-4-3`）于 10:26 对共享出口 `112.64.64.2` 触发「访问过快」人机验证（468；10.14.0.200 同样受影响）；与 API Key/业务错误无关。
+- **客户端限速（P0）**：`vulnhub.Options` 新增 `ScopeRequestInterval`；`LoadProjectScope` 每页请求前 `sleep(interval)`；`server.newVulnhubScopeClient` 默认 **250ms**（约 4 req/s），可由 `ARTEX_VULNHUB_SCOPE_REQUEST_INTERVAL_MS` 覆盖（0 关闭）。18 项目全量首次加载由 ~2 秒变为 ~15 秒（fail-closed 至加载完成），之后按 `ARTEX_VULNHUB_SCOPE_REFRESH_SECONDS` 刷新（205 已设 3600s、心跳 120s）。
+- 新增测试：`client/vulnhub/scope_pacing_test.go`（每页 sleep 250ms、context 取消中断）、`server/vulnhub_scope_pacing_test.go`（默认/覆盖/0/非法）。
+- 205：WAF 468 已于 11:31 前自动解除；`.6` 部署后移除 `HTTPS_PROXY/HTTP_PROXY` 代理 env，切回直连域名，并以限速后的 scope 加载验证不再触发 468。
+
 ### 峰巢对接：使用域名地址（v0.3.43-vulnhub.5，2026-12-24）
 
 - 用户口径：**峰巢使用域名对接 `https://vuln.sunglowsec.com/`**。

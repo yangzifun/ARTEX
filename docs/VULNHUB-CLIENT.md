@@ -443,7 +443,7 @@ ARTEX 控制台 **系统配置** 左侧目录新增独立子页面 **峰巢对�
 
 ### 15.1 页面内容
 
-- **状态卡**：已配置/未配置；online/offline（`/api/vulnhub/status.heartbeat`）；halted 横幅 + 「解除熔断」（`POST /api/vulnhub/halt/clear`）；范围守卫 active / allowed_entries / summary；心跳版本、上次成功/尝试时间、出口 IP、项目数、config path。
+- **状态卡**：已配置/未配置；online/offline（`/api/vulnhub/status.heartbeat`）；halted 横幅 + 「解除熔断」（`POST /api/vulnhub/halt/clear`）；范围守卫 active / allowed_entries / summary；心跳版本、上次成功/尝试时间、项目数、config path（不展示出口 IP）。
 - **测试连接**：调用 `POST /api/vulnhub/test`（默认项目→首个已选项目），展示 actor/project/scope 与耗时；成功会清旧 halt。
 - **连接设置**：峰巢地址 `base_url`（设置页显示域名级地址，如 `https://vuln.sunglowsec.com/`；连接层自动补 `/api/v1`）、服务密钥 `api_key`（password 输入，仅回显 `api_key_hint`；**留空=保持原密钥**，不回填、不落日志）、**实例标签（中台 clientKey）只读**（`instance_id` 取峰巢中台生成的 `clientKey`，如 `artex-85972e38`，写入 externalId 实例段；不在设置页手工修改）；`env_overrides` 非空时显示环境变量覆盖警告。
 - **项目授权**：`GET /api/vulnhub/projects` 列出当前密钥已授权项目（名称/编号/阶段）；勾选 = `project_ids`，支持全选/清空；列表不可用时保留已存 ID；默认项目下拉只列已选项目（保存校验 default ∈ project_ids）；提示新增授权需到峰巢「认证管理 → API 管理 → ARTEX API」。
@@ -476,3 +476,10 @@ ARTEX 控制台 **系统配置** 左侧目录新增独立子页面 **峰巢对�
 - **实例标签（中台 clientKey）**：设置页字段改名「实例标签（中台 clientKey）」，**只读**；值来自峰巢中台 API 管理里该 ARTEX 实例的 `clientKey`（`10.14.0.205` = `artex-85972e38`），不是自由输入的 IP/主机名；写入提交 `externalId` 的实例段（`artex:<instanceId>:finding:<id>`）。不再在设置页编辑 `instance_id`；更换实例身份请在峰巢中台处理并同步 `config.json`。
 - 部署后 205 配置：`baseUrl=https://vuln.sunglowsec.com/`、`instanceId=artex-85972e38`、`projectIds` 仍为 18 个已授权项目、default `cmxfi4q4100rdmnb8ohl75snk`、scopeGuard=true。
 - **范围刷新节流**：`LoadProjectScope` 每次刷新会按 18 个项目拉 targets/assets（约 50 请求）；默认每 5 分钟刷新在 2026-12-24 触发 CDN/WAF（SafeLine 468 人机验证）对 10.14.0.x 出口的限流。部署在 205 增加 systemd drop-in `10-vulnhub-cooldown.conf`：`ARTEX_VULNHUB_SCOPE_REFRESH_SECONDS=3600`、`ARTEX_VULNHUB_HEARTBEAT_SECONDS=120`，降低对中台的周期请求；范围策略仍在启动时立即加载一次。若换 IP/白名单后仍被 468 挑战，请在中台 WAF/雷池放行 ARTEX 出口 IP；客户端对 468 已按错误重试（不误判为密钥吊销）。
+
+### 15.5 WAF 468 根因与范围加载限速（v0.3.43-vulnhub.6）
+
+- **现象**：2026-12-24 10:26 起，从 205 直连 `https://vuln.sunglowsec.com/` 返回 HTTP 468（SafeLine 人机验证「访问过快」）；经本机代理（出口不同）200。10.14.0.200 同时 468，说明是共享出口 `112.64.64.2` 被限流，不是密钥/接口逻辑错误（旧密钥恰在 10:30:33 被吊销是另一独立事件）。
+- **证据**：SafeLine-CE/v9-4-3 位于 10.0.1.120（原站 nginx 日志可见其健康检查）；原站 nginx 10:00–10:26 收到 ARTEX 的 282 个 scope 请求（174 targets + 108 assets），呈 **48–49 请求/1–2 秒**的突发（10:10/10:15/10:16/10:21 各一轮），其余每分钟 1 次 heartbeat；10:21:24 后下一个突发（10:26:25）即被 WAF 468 拦下（468 不会到达原站）。WAF 约在 11:31 前自动解除。
+- **P0 修复（已实现）**：`LoadProjectScope` 每页请求前按 `ScopeRequestInterval` 休眠；服务端默认 **250ms**（≈4 req/s，18 项目 ~48 请求约 15 秒加载完，仍 fail-closed）；`ARTEX_VULNHUB_SCOPE_REQUEST_INTERVAL_MS` 可调（0 关闭）；`Options.ScopeRequestInterval` 供 SDK 调用方配置。配合 `ARTEX_VULNHUB_SCOPE_REFRESH_SECONDS=3600`、`HEARTBEAT_SECONDS=120`。
+- **建议后续**：① 中台 WAF 对共享出口 `112.64.64.2` 的 ARTEX API 路径（heartbeat、`projects/:id/targets|assets`）加白名单或关闭人机验证；② 中台新增聚合 scope 接口（一次返回全部授权项目 targets/assets，或 `updatedSince` 增量），把 ~48 请求降为 1–3 请求；③ 客户端把 scope 刷新改成事件驱动/可手动触发，默认刷新间隔调长并加随机抖动；④ 以 468 为独立错误类型做指数退避与告警，避免误判为密钥吊销（当前已不误判）。

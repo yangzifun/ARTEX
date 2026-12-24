@@ -19,6 +19,15 @@ const EnvVulnhubScopeRefreshSeconds = "ARTEX_VULNHUB_SCOPE_REFRESH_SECONDS"
 
 const vulnhubScopeRefreshDefault = 5 * time.Minute
 
+// EnvVulnhubScopeRequestIntervalMS adds a pause (milliseconds) before every
+// project-scope targets/assets page request. Default 250 ms (~4 requests/sec)
+// keeps an 18-project initial load from arriving as a >40 req/s burst that
+// trips VulnHub/SafeLine "access too fast" human verification (HTTP 468).
+// Set to 0 to disable pacing; negative/invalid values fall back to the default.
+const EnvVulnhubScopeRequestIntervalMS = "ARTEX_VULNHUB_SCOPE_REQUEST_INTERVAL_MS"
+
+const vulnhubScopeRequestIntervalDefault = 250 * time.Millisecond
+
 // Test seams: production paths use config.LoadVulnhub and the real VulnHub
 // client; tests swap these to avoid any network access.
 var (
@@ -45,9 +54,27 @@ func loadVulnhubProjectScope(ctx context.Context, projectIDs []string) ([]string
 func newVulnhubScopeClient(cfg config.Vulnhub) (*vulnhub.Client, error) {
 	return vulnhub.New(vulnhub.Options{
 		BaseURL: cfg.BaseURL, APIKey: cfg.APIKey, AuthHeader: cfg.AuthHeader,
-		Timeout:   time.Duration(cfg.TimeoutSeconds) * time.Second,
-		UserAgent: "artex/" + BuildVersion,
+		Timeout:              time.Duration(cfg.TimeoutSeconds) * time.Second,
+		UserAgent:            "artex/" + BuildVersion,
+		ScopeRequestInterval: vulnhubScopeRequestInterval(),
 	})
+}
+
+// vulnhubScopeRequestInterval returns the pacing delay for scope page requests.
+// Default 250 ms; ARTEX_VULNHUB_SCOPE_REQUEST_INTERVAL_MS overrides it. Zero is
+// explicitly allowed to disable pacing; invalid/negative values log and fall
+// back to the default.
+func vulnhubScopeRequestInterval() time.Duration {
+	raw := strings.TrimSpace(os.Getenv(EnvVulnhubScopeRequestIntervalMS))
+	if raw == "" {
+		return vulnhubScopeRequestIntervalDefault
+	}
+	ms, err := strconv.Atoi(raw)
+	if err != nil || ms < 0 {
+		vulnhubScopeLogf("[vulnhub-scope] invalid %s=%q; using default %s", EnvVulnhubScopeRequestIntervalMS, raw, vulnhubScopeRequestIntervalDefault)
+		return vulnhubScopeRequestIntervalDefault
+	}
+	return time.Duration(ms) * time.Millisecond
 }
 
 // vulnhubScopeRefreshInterval returns the configured scope refresh interval:

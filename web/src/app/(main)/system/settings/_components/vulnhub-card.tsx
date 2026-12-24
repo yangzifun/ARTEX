@@ -370,7 +370,6 @@ export function VulnHubCard() {
   const lastSuccessLabel = successMs !== null ? formatTimestamp(successMs, locale) : t("settings.vulnhub.status.never");
   const lastAttemptLabel = attemptMs !== null ? formatTimestamp(attemptMs, locale) : t("settings.vulnhub.status.never");
   const heartbeatVersion = (heartbeat?.version ?? "").trim() || "—";
-  const egressIp = (heartbeat?.egress_ip ?? "").trim() || "—";
   const scopeGuardLabel = scopeActive
     ? t("settings.vulnhub.status.scopeGuardActive", { entries: scopeGuard?.allowed_entries ?? 0 })
     : t("settings.vulnhub.status.scopeGuardInactive");
@@ -814,20 +813,6 @@ export function VulnHubCard() {
                       title={lastAttemptLabel}
                     >
                       {lastAttemptLabel}
-                    </dd>
-                  </div>
-                  <div className="min-w-0">
-                    <dt className="text-[11px] text-muted-foreground uppercase tracking-wide">
-                      {t("settings.vulnhub.status.egressIp")}
-                    </dt>
-                    <dd
-                      className={cn(
-                        "mt-0.5 truncate font-medium font-mono text-xs",
-                        egressIp === "—" && "text-muted-foreground",
-                      )}
-                      title={egressIp}
-                    >
-                      {egressIp}
                     </dd>
                   </div>
                   <div className="min-w-0">

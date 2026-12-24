@@ -38,19 +38,26 @@ type Options struct {
 	RetryDelay       time.Duration
 	Sleep            func(context.Context, time.Duration) error
 	UserAgent        string
+	// ScopeRequestInterval adds a small pause before every project-scope page
+	// request (targets/assets). The scope loader is sequential; pacing keeps a
+	// large 18-project load from arriving as one >40 req/s burst that trips
+	// VulnHub's SafeLine rate-limit human-verification (HTTP 468) on shared
+	// egress IPs. Zero disables pacing (unit-test default).
+	ScopeRequestInterval time.Duration
 }
 
 // Client is a small, concurrency-safe VulnHub REST client.
 type Client struct {
-	baseURL          string
-	apiKey           string
-	authHeader       string
-	httpClient       *http.Client
-	maxResponseBytes int64
-	maxRetries       int
-	retryDelay       time.Duration
-	sleep            func(context.Context, time.Duration) error
-	userAgent        string
+	baseURL              string
+	apiKey               string
+	authHeader           string
+	httpClient           *http.Client
+	maxResponseBytes     int64
+	maxRetries           int
+	retryDelay           time.Duration
+	sleep                func(context.Context, time.Duration) error
+	userAgent            string
+	scopeRequestInterval time.Duration
 }
 
 // New validates Options and returns a ready client. BaseURL should point at
@@ -113,15 +120,16 @@ func New(o Options) (*Client, error) {
 		}
 	}
 	return &Client{
-		baseURL:          base,
-		apiKey:           apiKey,
-		authHeader:       authHeader,
-		httpClient:       hc,
-		maxResponseBytes: maxResp,
-		maxRetries:       maxRetries,
-		retryDelay:       delay,
-		sleep:            sleep,
-		userAgent:        ua,
+		baseURL:              base,
+		apiKey:               apiKey,
+		authHeader:           authHeader,
+		httpClient:           hc,
+		maxResponseBytes:     maxResp,
+		maxRetries:           maxRetries,
+		retryDelay:           delay,
+		sleep:                sleep,
+		userAgent:            ua,
+		scopeRequestInterval: o.ScopeRequestInterval,
 	}, nil
 }
 
