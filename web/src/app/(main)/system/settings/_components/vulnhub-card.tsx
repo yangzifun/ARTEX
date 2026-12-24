@@ -2,6 +2,8 @@
 
 import * as React from "react";
 
+import Link from "next/link";
+
 import {
   ActivityIcon,
   CableIcon,
@@ -126,34 +128,20 @@ function formFromSettings(settings: VulnhubSettings): VulnhubFormState {
 }
 
 function sameForm(a: VulnhubFormState, b: VulnhubFormState): boolean {
-  const aProjects = new Set(a.projectIds);
-  const bProjects = new Set(b.projectIds);
   return (
     a.baseUrl.trim() === b.baseUrl.trim() &&
     a.apiKey.trim() === b.apiKey.trim() &&
-    a.instanceId.trim() === b.instanceId.trim() &&
-    a.autoSubmit === b.autoSubmit &&
-    a.blockNewInRetest === b.blockNewInRetest &&
-    a.bulkAsync === b.bulkAsync &&
-    a.scopeGuard === b.scopeGuard &&
-    a.timeoutSeconds.trim() === b.timeoutSeconds.trim() &&
-    a.defaultProjectId === b.defaultProjectId &&
-    aProjects.size === bProjects.size &&
-    [...aProjects].every((id) => bProjects.has(id))
+    a.instanceId.trim() === b.instanceId.trim()
   );
 }
 
 function buildPayload(form: VulnhubFormState, restart: boolean): VulnhubSettingsUpdate {
+  // Project authorization, default submission and behavior switches now live
+  // on the 峰巢同步 page; connection save must omit them so an already-open
+  // settings tab cannot overwrite newer sync-page values.
   const payload: VulnhubSettingsUpdate = {
     base_url: form.baseUrl.trim(),
-    project_ids: [...form.projectIds],
-    default_project_id: form.defaultProjectId,
     instance_id: form.instanceId.trim(),
-    auto_submit: form.autoSubmit,
-    block_new_in_retest: form.blockNewInRetest,
-    bulk_async: form.bulkAsync,
-    scope_guard: form.scopeGuard,
-    timeout_seconds: Number(form.timeoutSeconds.trim()),
     restart,
   };
   const apiKey = form.apiKey.trim();
@@ -466,14 +454,6 @@ export function VulnHubCard() {
     }
     if (!form.apiKey.trim() && !settings?.api_key_set) return t("settings.vulnhub.validation.apiKeyRequired");
     if (form.instanceId.trim().length > 200) return t("settings.vulnhub.validation.instanceIdTooLong");
-    const timeoutRaw = form.timeoutSeconds.trim();
-    const timeout = Number(timeoutRaw);
-    if (!/^\d+$/.test(timeoutRaw) || !Number.isInteger(timeout) || timeout < 1 || timeout > 300) {
-      return t("settings.vulnhub.validation.timeout");
-    }
-    if (form.defaultProjectId && !form.projectIds.includes(form.defaultProjectId)) {
-      return t("settings.vulnhub.validation.defaultProject");
-    }
     return null;
   };
 
@@ -1091,341 +1071,21 @@ export function VulnHubCard() {
 
             <Separator />
 
-            {/* ---- Project authorization ---- */}
+            {/* Project authorization and submission policy moved to 峰巢同步. */}
             <section className="space-y-3">
-              <SectionHeading
-                icon={CableIcon}
-                title={t("settings.vulnhub.projects.title")}
-                description={t("settings.vulnhub.projects.description")}
-              />
-              <p className="flex items-start gap-1.5 rounded-lg border border-dashed bg-muted/20 px-3 py-2 text-muted-foreground text-xs leading-relaxed">
-                <ListChecksIcon className="mt-0.5 size-3.5 shrink-0" />
-                <span>{t("settings.vulnhub.projects.note")}</span>
-              </p>
-
-              {!configured ? (
-                <p className="flex items-start gap-1.5 rounded-lg border bg-muted/20 px-3 py-2.5 text-muted-foreground text-xs leading-relaxed">
-                  <PlugZapIcon className="mt-0.5 size-3.5 shrink-0" />
-                  <span>{t("settings.vulnhub.projects.unconfigured")}</span>
-                </p>
-              ) : (
-                <>
-                  {projectsError ? (
-                    <Alert variant="destructive" className="border-destructive/40 bg-destructive/5">
-                      <CircleAlertIcon />
-                      <AlertTitle>{t("settings.vulnhub.projects.loadFailedTitle")}</AlertTitle>
-                      <AlertDescription className="space-y-2">
-                        <p className="break-all">
-                          {t("settings.vulnhub.projects.loadFailed", {
-                            message: localizedError(projectsError, t),
-                          })}
-                        </p>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          onClick={() => void loadProjects(true)}
-                          disabled={projectsLoading || busy}
-                        >
-                          <RefreshCwIcon className={cn(projectsLoading && "animate-spin")} />
-                          {t("settings.vulnhub.projects.reload")}
-                        </Button>
-                      </AlertDescription>
-                    </Alert>
-                  ) : null}
-
-                  {projectsLoading && projects.length === 0 ? (
-                    <div className="space-y-2" aria-busy="true">
-                      <p className="flex items-center gap-2 text-muted-foreground text-xs">
-                        <Loader2Icon className="size-3.5 animate-spin" />
-                        {t("settings.vulnhub.projects.loading")}
-                      </p>
-                      <Skeleton className="h-14 w-full rounded-lg" />
-                      <Skeleton className="h-14 w-full rounded-lg" />
-                    </div>
-                  ) : projects.length > 0 ? (
-                    <>
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-muted-foreground text-xs">
-                          {t("settings.vulnhub.projects.selected", { count: form.projectIds.length })}
-                        </span>
-                        <div className="flex items-center gap-1.5">
-                          <Button
-                            type="button"
-                            size="xs"
-                            variant="outline"
-                            onClick={selectAllProjects}
-                            disabled={!canEdit || projects.every((project) => form.projectIds.includes(project.id))}
-                          >
-                            {t("settings.vulnhub.projects.selectAll")}
-                          </Button>
-                          <Button
-                            type="button"
-                            size="xs"
-                            variant="ghost"
-                            onClick={clearAllProjects}
-                            disabled={!canEdit || form.projectIds.length === 0}
-                          >
-                            {t("settings.vulnhub.projects.clearAll")}
-                          </Button>
-                        </div>
-                      </div>
-                      <fieldset
-                        className="m-0 grid min-w-0 gap-2 border-0 p-0 sm:grid-cols-2"
-                        aria-label={t("settings.vulnhub.projects.title")}
-                      >
-                        {projects.map((project) => {
-                          const checked = form.projectIds.includes(project.id);
-                          const phaseRaw = (project.phase || project.project_phase || "").trim();
-                          const statusRaw = (project.status || "").trim();
-                          const primaryState = phaseText(phaseRaw || statusRaw);
-                          const secondaryState =
-                            phaseRaw && statusRaw && statusRaw !== phaseRaw ? phaseText(statusRaw) : "";
-                          return (
-                            <label
-                              key={project.id}
-                              htmlFor={`vulnhub-project-${project.id}`}
-                              className={cn(
-                                "flex cursor-pointer items-start gap-2.5 rounded-lg border p-3 transition-colors",
-                                checked ? "border-primary/50 bg-primary/5" : "border-border bg-card hover:bg-muted/40",
-                                !canEdit && "cursor-not-allowed opacity-60",
-                              )}
-                            >
-                              <Checkbox
-                                id={`vulnhub-project-${project.id}`}
-                                className="mt-0.5"
-                                checked={checked}
-                                disabled={!canEdit}
-                                onCheckedChange={(value) => toggleProject(project.id, value === true)}
-                              />
-                              <span className="min-w-0 flex-1 space-y-1">
-                                <span className="flex flex-wrap items-center gap-1.5">
-                                  <span className="break-all font-medium text-sm leading-snug">
-                                    {project.name || project.id}
-                                  </span>
-                                  {primaryState ? (
-                                    <Badge variant="secondary" className="font-normal text-[10px]">
-                                      {primaryState}
-                                    </Badge>
-                                  ) : null}
-                                  {secondaryState ? (
-                                    <Badge variant="outline" className="font-normal text-[10px]">
-                                      {secondaryState}
-                                    </Badge>
-                                  ) : null}
-                                </span>
-                                <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-muted-foreground text-xs">
-                                  {project.code ? <code className="font-mono">{project.code}</code> : null}
-                                  {project.code ? <span aria-hidden="true">·</span> : null}
-                                  <span className="truncate font-mono text-[11px]" title={project.id}>
-                                    {project.id}
-                                  </span>
-                                </span>
-                              </span>
-                            </label>
-                          );
-                        })}
-                      </fieldset>
-                    </>
-                  ) : projectsLoaded && !projectsError ? (
-                    <div className="flex flex-col items-center gap-1.5 rounded-lg border border-dashed bg-muted/20 px-4 py-6 text-center">
-                      <ListChecksIcon className="size-5 text-muted-foreground/60" />
-                      <p className="font-medium text-sm">{t("settings.vulnhub.projects.empty")}</p>
-                      <p className="max-w-md text-muted-foreground text-xs leading-relaxed">
-                        {t("settings.vulnhub.projects.emptyHint")}
-                      </p>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        className="mt-1"
-                        onClick={() => void loadProjects(true)}
-                        disabled={projectsLoading || busy}
-                      >
-                        <RefreshCwIcon className={cn(projectsLoading && "animate-spin")} />
-                        {t("settings.vulnhub.projects.reload")}
-                      </Button>
-                    </div>
-                  ) : null}
-                </>
-              )}
-
-              {showOrphanProjects ? (
-                <div className="space-y-1.5">
-                  <p className="text-muted-foreground text-xs leading-relaxed">
-                    {projectsLoaded && !projectsError
-                      ? t("settings.vulnhub.projects.fallbackDetail")
-                      : t("settings.vulnhub.projects.fallback")}
-                  </p>
-                  <div className="space-y-1.5">
-                    {orphanProjectIds.map((id) => (
-                      <label
-                        key={id}
-                        htmlFor={`vulnhub-project-fallback-${id}`}
-                        className={cn(
-                          "flex items-center gap-2.5 rounded-lg border border-dashed bg-muted/20 px-3 py-2",
-                          !canEdit && "cursor-not-allowed opacity-60",
-                        )}
-                      >
-                        <Checkbox
-                          id={`vulnhub-project-fallback-${id}`}
-                          checked={form.projectIds.includes(id)}
-                          disabled={!canEdit}
-                          onCheckedChange={(value) => toggleProject(id, value === true)}
-                        />
-                        <span className="min-w-0 flex-1 truncate font-mono text-xs" title={id}>
-                          {id}
-                        </span>
-                        <Badge variant="outline" className="shrink-0 font-normal text-[10px]">
-                          {t("settings.vulnhub.projects.fallbackBadge")}
-                        </Badge>
-                      </label>
-                    ))}
+              <div className="flex flex-col gap-3 rounded-lg border border-dashed bg-muted/20 p-4 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex min-w-0 items-start gap-2.5">
+                  <ListChecksIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <div className="min-w-0 space-y-0.5">
+                    <p className="font-medium text-sm">{t("settings.vulnhub.moved.title")}</p>
+                    <p className="text-muted-foreground text-xs leading-relaxed">
+                      {t("settings.vulnhub.moved.description")}
+                    </p>
                   </div>
                 </div>
-              ) : null}
-            </section>
-
-            <Separator />
-
-            {/* ---- Default project and submission behavior ---- */}
-            <section className="space-y-3">
-              <SectionHeading
-                icon={ShieldCheckIcon}
-                title={t("settings.vulnhub.behavior.title")}
-                description={t("settings.vulnhub.behavior.description")}
-              />
-              <div className="divide-y">
-                <SettingRow
-                  htmlFor="vulnhub-default-project"
-                  title={t("settings.vulnhub.defaultProject.label")}
-                  description={
-                    form.projectIds.length === 0
-                      ? t("settings.vulnhub.defaultProject.noProjects")
-                      : t("settings.vulnhub.defaultProject.help")
-                  }
-                  descriptionId="vulnhub-default-project-help"
-                  control={
-                    <Select
-                      value={form.defaultProjectId || DEFAULT_PROJECT_NONE}
-                      onValueChange={handleDefaultProjectChange}
-                      disabled={!canEdit || form.projectIds.length === 0}
-                    >
-                      <SelectTrigger
-                        id="vulnhub-default-project"
-                        className="w-60 sm:w-72"
-                        aria-label={t("settings.vulnhub.defaultProject.label")}
-                        aria-describedby="vulnhub-default-project-help"
-                      >
-                        <SelectValue placeholder={t("settings.vulnhub.defaultProject.selectPlaceholder")} />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value={DEFAULT_PROJECT_NONE}>
-                          {t("settings.vulnhub.defaultProject.none")}
-                        </SelectItem>
-                        {form.projectIds.map((id) => (
-                          <SelectItem key={id} value={id}>
-                            {projectLabelForId(id)}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  }
-                />
-
-                <SettingRow
-                  htmlFor="vulnhub-auto-submit"
-                  title={t("settings.vulnhub.autoSubmit.label")}
-                  description={t("settings.vulnhub.autoSubmit.help")}
-                  descriptionId="vulnhub-auto-submit-help"
-                  control={
-                    <Switch
-                      id="vulnhub-auto-submit"
-                      checked={form.autoSubmit}
-                      onCheckedChange={(checked) => setForm((prev) => ({ ...prev, autoSubmit: checked }))}
-                      disabled={!canEdit}
-                      aria-describedby="vulnhub-auto-submit-help"
-                    />
-                  }
-                />
-
-                <SettingRow
-                  htmlFor="vulnhub-block-new"
-                  title={t("settings.vulnhub.blockNewInRetest.label")}
-                  description={t("settings.vulnhub.blockNewInRetest.help")}
-                  descriptionId="vulnhub-block-new-help"
-                  control={
-                    <Switch
-                      id="vulnhub-block-new"
-                      checked={form.blockNewInRetest}
-                      onCheckedChange={(checked) => setForm((prev) => ({ ...prev, blockNewInRetest: checked }))}
-                      disabled={!canEdit}
-                      aria-describedby="vulnhub-block-new-help"
-                    />
-                  }
-                />
-
-                <SettingRow
-                  htmlFor="vulnhub-bulk-async"
-                  title={t("settings.vulnhub.bulkAsync.label")}
-                  description={t("settings.vulnhub.bulkAsync.help")}
-                  descriptionId="vulnhub-bulk-async-help"
-                  control={
-                    <Switch
-                      id="vulnhub-bulk-async"
-                      checked={form.bulkAsync}
-                      onCheckedChange={(checked) => setForm((prev) => ({ ...prev, bulkAsync: checked }))}
-                      disabled={!canEdit}
-                      aria-describedby="vulnhub-bulk-async-help"
-                    />
-                  }
-                />
-
-                <SettingRow
-                  htmlFor="vulnhub-scope-guard"
-                  title={t("settings.vulnhub.scopeGuard.label")}
-                  badge={
-                    <Badge variant="outline" className="font-normal text-[10px]">
-                      {t("settings.vulnhub.restartBadge")}
-                    </Badge>
-                  }
-                  description={t("settings.vulnhub.scopeGuard.help")}
-                  descriptionId="vulnhub-scope-guard-help"
-                  control={
-                    <Switch
-                      id="vulnhub-scope-guard"
-                      checked={form.scopeGuard}
-                      onCheckedChange={(checked) => setForm((prev) => ({ ...prev, scopeGuard: checked }))}
-                      disabled={!canEdit}
-                      aria-describedby="vulnhub-scope-guard-help"
-                    />
-                  }
-                />
-
-                <SettingRow
-                  htmlFor="vulnhub-timeout"
-                  title={t("settings.vulnhub.timeout.label")}
-                  description={t("settings.vulnhub.timeout.help")}
-                  descriptionId="vulnhub-timeout-help"
-                  control={
-                    <div className="flex items-center gap-1.5">
-                      <Input
-                        id="vulnhub-timeout"
-                        type="number"
-                        inputMode="numeric"
-                        min={1}
-                        max={300}
-                        step={1}
-                        value={form.timeoutSeconds}
-                        onChange={(event) => setForm((prev) => ({ ...prev, timeoutSeconds: event.target.value }))}
-                        disabled={!canEdit}
-                        aria-describedby="vulnhub-timeout-help"
-                        className="w-24 text-right tabular-nums"
-                      />
-                      <span className="text-muted-foreground text-xs">{t("settings.vulnhub.timeout.unit")}</span>
-                    </div>
-                  }
-                />
+                <Button asChild size="sm" variant="outline" className="shrink-0">
+                  <Link href="/function/vulnhub#projects">{t("settings.vulnhub.moved.action")}</Link>
+                </Button>
               </div>
             </section>
 

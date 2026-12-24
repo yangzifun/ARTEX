@@ -51,6 +51,10 @@ func (s *Server) kickVulnhubAuto(findingID int64, trigger string) {
 	if projectID == "" && len(cfg.ProjectIDs) == 1 {
 		projectID = cfg.ProjectIDs[0]
 	}
+	// A task-specific sync project takes precedence over the global default.
+	if taskProject := s.vulnhubTaskProjectForFinding(context.Background(), findingID); taskProject != "" {
+		projectID = taskProject
+	}
 	if projectID == "" {
 		log.Printf("[vulnhub] autoSubmit enabled but no defaultProjectId/single projectIds; skip finding #%d", findingID)
 		return

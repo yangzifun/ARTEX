@@ -31,6 +31,7 @@ export const vulnhubSyncMessages: Record<string, readonly [string, string]> = {
   "vulnhubSync.stat.recordsHint": ["含成功、失败、拦截等全部尝试", "All attempts: submitted, failed, blocked, etc."],
   "vulnhubSync.tabs.submitted": ["已提交漏洞", "Submitted vulns"],
   "vulnhubSync.tabs.records": ["提交记录", "Submission records"],
+  "vulnhubSync.tabs.projects": ["项目与任务", "Projects & tasks"],
   "vulnhubSync.submitted.description": [
     "已成功提交到峰巢并取得平台漏洞映射的 ARTEX 漏洞，按最新提交时间排序。",
     "ARTEX vulnerabilities successfully submitted to VulnHub with a platform mapping, newest submission first.",

@@ -36,6 +36,8 @@ func (s *Server) registerVulnhub(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/vulnhub/settings", s.vulnhubSettingsGet)
 	mux.HandleFunc("PUT /api/vulnhub/settings", s.vulnhubSettingsPut)
 	mux.HandleFunc("GET /api/vulnhub/projects", s.vulnhubProjects)
+	mux.HandleFunc("GET /api/vulnhub/task-projects", s.vulnhubTaskProjectsGet)
+	mux.HandleFunc("PUT /api/vulnhub/task-projects/{taskId}", s.vulnhubTaskProjectPut)
 	// TSF-parity workbench routes: tickets/callback, chains, evidences, bulk/pull.
 	s.registerVulnhubTickets(mux)
 	s.registerVulnhubChains(mux)
@@ -58,6 +60,11 @@ func (s *Server) vulnhubSubmitFinding(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, "bad json: "+err.Error())
 			return
 		}
+	}
+	// A task-level sync project overrides the default when the caller did not
+	// explicitly choose a project for this submission.
+	if strings.TrimSpace(req.ProjectID) == "" {
+		req.ProjectID = s.vulnhubTaskProjectForFinding(r.Context(), id)
 	}
 	sub, err := s.newVulnhubSubmitter()
 	if err != nil {
