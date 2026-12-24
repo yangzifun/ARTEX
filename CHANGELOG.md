@@ -57,6 +57,12 @@
   - **修复**：`client/vulnhub.Status` 改用 `POST /artex/heartbeat` 并映射为 ARTEX actor（平台 `/auth/me` 仅 JWT，服务密钥恒 401，之前「测试连接」会 502）；`restart_required` 对 base_url 做归一化比较（保存未改动的设置不再误报需重启）。
 - **测试/构建**：`client/vulnhub` 全绿（含 ListProjects 6 项）；`server -run 'Vulnhub|SelfUpdateDisabled|...'` 全绿（含 settings 16 项：round-trip/掩码/未知键保留/0600/验证/重启语义/项目分页）；`i18n.test.cjs` 14/14；`npx tsc --noEmit` 0；`NEXT_EXPORT=1 npx next build` 0（36 静态页）；`go build ./...`、`go vet` 0。注：`npm run test:i18n` 仍有一个干净基线可复现的既有 `screen-pages` intelligence 用例失败（与本次无关）。
 
+### 修复「测试连接」403 ARTEX_PROJECT_DENIED（v0.3.43-vulnhub.13，2026-12-24）
+
+- **根因**：设置页「测试连接」仍把 `savedProjectIds[0]` 作为 `projectId` 发送（默认项目已删除后回退到保存列表第一个）。该首个保存项目 `cmxum8g...` 已被峰巢解除密钥授权 → `GET /projects/{id}` 返回 `403 ARTEX_PROJECT_DENIED`。
+- **修复**：`vulnhub-card.tsx` 的 `runTest` 不再发送任何保存项目 ID（不传 projectId）；由后端 `/api/vulnhub/test` 自动选择**平台当前授权的第一个项目**（v12 已实现该后端逻辑，`POST /api/vulnhub/test {}` 实测 200，project.id=`cmxfi4q4100rdmnb8ohl75snk`）。403 仅代表旧测试请求显式传了已解除授权项目，不是连接/密钥失效。
+- 验证：`tsc` 0；i18n 14/14；Next build 0；`POST /api/vulnhub/test` 200（当前授权项目 `PJ-000022`）；205 部署 v13 后同样验证。
+
 ### 峰巢解除密钥授权：软连接保留、暂停推送 + 适配仅提交密钥（v0.3.43-vulnhub.12，2026-12-24）
 
 - **授权解除 → 暂停推送，软连接不删**：峰巢 `/projects` 返回密钥当前实际授权项目（当前 4 个），本地保存的 `vulnhub.projectIds`（18 个，含已解除的「已保存」项）与任务↔项目绑定（`settings.vulnhub_task_projects`）全部保留，不清理、不重置。真实提交前查询平台当前授权：
