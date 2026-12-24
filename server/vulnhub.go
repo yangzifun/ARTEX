@@ -597,6 +597,13 @@ func mimeTypeByExtension(name string) string {
 // The HTTP client is constructed per call; it is cheap and always reflects the
 // latest config.json/env values.
 func (s *Server) newVulnhubSubmitter() (*vulnhubSubmitter, error) {
+	return s.newVulnhubSubmitterWithTimeout(0)
+}
+
+// newVulnhubSubmitterWithTimeout mirrors newVulnhubSubmitter but lets a
+// per-project sync rule override the HTTP timeout (1..300s). A non-positive or
+// out-of-range value keeps the configured global timeout.
+func (s *Server) newVulnhubSubmitterWithTimeout(timeoutSeconds int) (*vulnhubSubmitter, error) {
 	if s == nil || s.m == nil || s.m.pg == nil {
 		return nil, errors.New("database unavailable")
 	}
@@ -607,7 +614,12 @@ func (s *Server) newVulnhubSubmitter() (*vulnhubSubmitter, error) {
 	if !cfg.Configured() {
 		return nil, errors.New("VulnHub 未配置：请设置 vulnhub.baseUrl 与 vulnhub.apiKey")
 	}
-	timeout := time.Duration(cfg.TimeoutSeconds) * time.Second
+	effectiveTimeout := cfg.TimeoutSeconds
+	if timeoutSeconds >= 1 && timeoutSeconds <= 300 {
+		effectiveTimeout = timeoutSeconds
+		cfg.TimeoutSeconds = timeoutSeconds
+	}
+	timeout := time.Duration(effectiveTimeout) * time.Second
 	cli, err := vulnhub.New(vulnhub.Options{
 		BaseURL: cfg.BaseURL, APIKey: cfg.APIKey, AuthHeader: cfg.AuthHeader,
 		Timeout: timeout, UserAgent: "artex/" + BuildVersion,

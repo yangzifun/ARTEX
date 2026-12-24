@@ -57,6 +57,21 @@
   - **修复**：`client/vulnhub.Status` 改用 `POST /artex/heartbeat` 并映射为 ARTEX actor（平台 `/auth/me` 仅 JWT，服务密钥恒 401，之前「测试连接」会 502）；`restart_required` 对 base_url 做归一化比较（保存未改动的设置不再误报需重启）。
 - **测试/构建**：`client/vulnhub` 全绿（含 ListProjects 6 项）；`server -run 'Vulnhub|SelfUpdateDisabled|...'` 全绿（含 settings 16 项：round-trip/掩码/未知键保留/0600/验证/重启语义/项目分页）；`i18n.test.cjs` 14/14；`npx tsc --noEmit` 0；`NEXT_EXPORT=1 npx next build` 0（36 静态页）；`go build ./...`、`go vet` 0。注：`npm run test:i18n` 仍有一个干净基线可复现的既有 `screen-pages` intelligence 用例失败（与本次无关）。
 
+### 「同步规则」：任务—项目连线 + 每项目提交行为（v0.3.43-vulnhub.14，2026-12-24）
+
+- **页面重构**：峰巢同步「项目与任务」Tab 改名 **「同步规则」**（`VulnhubProjectsPanel` 重写）：
+  - **删除项目授权显示**：不再显示项目授权勾选列表、「已保存」fallback 列表、保存/重启/范围守卫/全局提交行为等旧控件；设置页的迁移提示块也删除，设置页状态卡移除「授权项目 N 个」「项目范围守卫」两项，只保留连接/心跳/测试连接/密钥。
+  - **任务 ↔ 项目连线**：左侧任务节点、右侧项目节点，SVG Bezier 连线（ResizeObserver + resize/layout 测量）；点击任务再点击项目标题即可连接/改绑（支持拖拽任务到项目）；每个任务只绑一个项目、多个任务可连同一项目；保存 `PUT /api/vulnhub/task-projects/{taskId}`；失败回滚/提示。
+  - 项目节点 = 平台当前已授权项目（`GET /projects`）+ 仍有任务连接的已解除授权项目（amber「授权已解除（暂停推送，绑定保留）」，保留连线与规则，不显示未绑定的已保存项目）。软连接保留策略不变。
+  - **每项目提交行为**（`vulnhubProjectSync`）：自动提交（默认 **开**）、批量提交（默认 **开**）、请求超时（默认 **30s**，1–300）；按项目单独保存 `PUT /api/vulnhub/project-sync/{projectId}`；**删除「复测期间禁止新发现」** 控件，host config `blockNewInRetest=false`；已解除授权项目规则只读/暂停推送。
+- **后端每项目同步规则**：新增 `server/vulnhub_project_sync.go`（settings `vulnhub_project_sync`，无 schema 迁移；默认 `{auto_submit:true,bulk_async:true,timeout_seconds:30}`）+ `GET /api/vulnhub/project-sync` / `PUT /api/vulnhub/project-sync/{projectId}`（超时 1–300，否则 400 `INVALID_TIMEOUT`；项目未在保存/当前授权列表 400 `PROJECT_NOT_AUTHORIZED`）。
+  - autoSubmit 改为**按项目规则**，默认开启（不再读全局 legacy `auto_submit`）；按规则超时构造 submitter；已解除授权 / 未授权仍跳过并保留绑定。
+  - 单条提交按任务绑定项目规则使用 `TimeoutSeconds`（`newVulnhubSubmitterWithTimeout`）；`/vulnhub/test` 仍使用当前授权第一个项目。
+  - Findings 提交 Dialog 读取 `project-sync` 规则，默认模式按项目 `bulk_async`（默认 **bulk**，可切逐条）；超时默认 30s。旧全局 `bulk_async` 不再决定默认模式。
+  - 新增 `server/vulnhub_project_sync_test.go`（默认 true/true/30）。
+- host config 同步：`autoSubmit=true`、`bulkAsync=true`、`blockNewInRetest=false`、`timeoutSeconds=30`、`scopeGuard=false`、`defaultProjectId=""`、`projectIds=18` 保留。
+- 验证：`go build ./...`；`go test ./server -run 'Vulnhub|ProjectSync' -count=1` PASS；`tsc` 0；i18n 14/14；Next build 0；`screen-pages` PASS。
+
 ### 修复「测试连接」403 ARTEX_PROJECT_DENIED（v0.3.43-vulnhub.13，2026-12-24）
 
 - **根因**：设置页「测试连接」仍把 `savedProjectIds[0]` 作为 `projectId` 发送（默认项目已删除后回退到保存列表第一个）。该首个保存项目 `cmxum8g...` 已被峰巢解除密钥授权 → `GET /projects/{id}` 返回 `403 ARTEX_PROJECT_DENIED`。

@@ -2,8 +2,6 @@
 
 import * as React from "react";
 
-import Link from "next/link";
-
 import {
   ActivityIcon,
   CableIcon,
@@ -752,14 +750,6 @@ export function VulnHubCard() {
                 <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3">
                   <div className="min-w-0">
                     <dt className="text-[11px] text-muted-foreground uppercase tracking-wide">
-                      {t("settings.vulnhub.status.projects")}
-                    </dt>
-                    <dd className="mt-0.5 font-medium text-xs tabular-nums">
-                      {t("settings.vulnhub.status.projectsValue", { count: projectCount })}
-                    </dd>
-                  </div>
-                  <div className="min-w-0">
-                    <dt className="text-[11px] text-muted-foreground uppercase tracking-wide">
                       {t("settings.vulnhub.status.heartbeatVersion")}
                     </dt>
                     <dd className="mt-0.5 truncate font-medium text-xs tabular-nums" title={heartbeatVersion}>
@@ -795,24 +785,7 @@ export function VulnHubCard() {
                       {lastAttemptLabel}
                     </dd>
                   </div>
-                  <div className="min-w-0">
-                    <dt className="text-[11px] text-muted-foreground uppercase tracking-wide">
-                      {t("settings.vulnhub.status.scopeGuard")}
-                    </dt>
-                    <dd
-                      className={cn("mt-0.5 truncate font-medium text-xs", !scopeActive && "text-muted-foreground")}
-                      title={scopeGuardLabel}
-                    >
-                      {scopeGuardLabel}
-                    </dd>
-                  </div>
                 </dl>
-
-                {scopeActive && scopeGuard?.summary ? (
-                  <p className="mt-2.5 break-all text-[11px] text-muted-foreground leading-relaxed">
-                    {t("settings.vulnhub.status.scopeSummary", { summary: scopeGuard.summary })}
-                  </p>
-                ) : null}
 
                 {linkState === "offline" && lastError ? (
                   <p className="mt-3 flex items-start gap-1.5 rounded-md border border-destructive/30 bg-destructive/5 px-2.5 py-2 text-destructive text-xs">
@@ -1067,26 +1040,6 @@ export function VulnHubCard() {
                   </AlertDescription>
                 </Alert>
               ) : null}
-            </section>
-
-            <Separator />
-
-            {/* Project authorization and submission policy moved to 峰巢同步. */}
-            <section className="space-y-3">
-              <div className="flex flex-col gap-3 rounded-lg border border-dashed bg-muted/20 p-4 sm:flex-row sm:items-center sm:justify-between">
-                <div className="flex min-w-0 items-start gap-2.5">
-                  <ListChecksIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                  <div className="min-w-0 space-y-0.5">
-                    <p className="font-medium text-sm">{t("settings.vulnhub.moved.title")}</p>
-                    <p className="text-muted-foreground text-xs leading-relaxed">
-                      {t("settings.vulnhub.moved.description")}
-                    </p>
-                  </div>
-                </div>
-                <Button asChild size="sm" variant="outline" className="shrink-0">
-                  <Link href="/function/vulnhub#projects">{t("settings.vulnhub.moved.action")}</Link>
-                </Button>
-              </div>
             </section>
 
             {formError ? (

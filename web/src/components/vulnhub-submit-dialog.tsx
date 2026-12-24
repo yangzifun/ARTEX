@@ -520,7 +520,11 @@ export function VulnhubSubmitDialog({
     setBulkProjectId("");
     setRefreshingJob(false);
     void (async () => {
-      const [projectsRes, statusRes] = await Promise.allSettled([api.vulnhubProjects(), api.vulnhubStatus()]);
+      const [projectsRes, statusRes, syncRes] = await Promise.allSettled([
+        api.vulnhubProjects(),
+        api.vulnhubStatus(),
+        api.vulnhubProjectSync(),
+      ]);
       if (cancelled || runRef.current !== run) return;
       const loadedProjects = projectsRes.status === "fulfilled" ? projectsRes.value.items : [];
       const loadedStatus = statusRes.status === "fulfilled" ? statusRes.value : null;
@@ -533,10 +537,8 @@ export function VulnhubSubmitDialog({
       if (statusRes.status === "fulfilled") {
         setStatus(loadedStatus);
         setStatusError(null);
-        setMode(loadedStatus?.bulk_async ? "bulk" : "sequential");
       } else {
         setStatusError(statusRes.reason);
-        setMode("sequential");
       }
       const preferred = requireTaskProject
         ? taskProjectResolution.projectId
@@ -548,6 +550,13 @@ export function VulnhubSubmitDialog({
       } else if (!requireTaskProject && loadedStatus?.project_ids?.length === 1 && loadedStatus.project_ids[0]) {
         setProjectId(loadedStatus.project_ids[0]);
       }
+      // Submission behavior is per project. Defaults: auto-submit on, bulk
+      // submit on, timeout 30s (the old global bulk_async switch is ignored).
+      const syncRules = syncRes.status === "fulfilled" ? syncRes.value : null;
+      const rule = syncRules
+        ? (syncRules.rules[preferred] ?? syncRules.defaults)
+        : { auto_submit: true, bulk_async: true, timeout_seconds: 30 };
+      setMode(rule.bulk_async ? "bulk" : "sequential");
       setLoading(false);
     })();
     return () => {

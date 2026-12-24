@@ -928,15 +928,15 @@ export const settingsMessages = {
 
   // ---- 峰巢（VulnHub）对接 ----
   "settings.category.vulnhub": ["峰巢对接", "VulnHub integration"],
-  "settings.category.vulnhubHint": ["峰巢连接、密钥与项目授权", "VulnHub connection, key and project authorization"],
+  "settings.category.vulnhubHint": ["峰巢连接与密钥", "VulnHub connection and key"],
   "settings.keywords.vulnhub": [
-    "峰巢 对接 VulnHub API 密钥 项目 授权 范围 回调 心跳 自动提交",
-    "vulnhub fengchao integration api key project authorization scope callback heartbeat auto submit",
+    "峰巢 对接 VulnHub API 密钥 连接 心跳 测试连接",
+    "vulnhub fengchao integration api key connection heartbeat test connection",
   ],
   "settings.vulnhub.title": ["峰巢对接", "VulnHub integration"],
   "settings.vulnhub.description": [
-    "连接峰巢平台，管理服务密钥、授权项目与漏洞自动提交策略。服务密钥只保存在服务端，不会回显。",
-    "Connect ARTEX to VulnHub and manage the service key, authorized projects and automatic finding submission. The service key is stored only on the server and is never echoed back.",
+    "配置峰巢平台连接与服务密钥，查看连接状态、心跳与测试连接。项目同步规则请在 功能 → 峰巢同步 → 同步规则 中维护。服务密钥只保存在服务端，不会回显。",
+    "Configure the VulnHub connection and service key, and review connection status, heartbeat and test connectivity. Manage project sync rules under Features → VulnHub Sync → Sync rules. The service key is stored only on the server and is never echoed back.",
   ],
   "settings.vulnhub.refreshStatus": ["刷新状态", "Refresh status"],
   "settings.vulnhub.badge.loading": ["读取中…", "Loading…"],

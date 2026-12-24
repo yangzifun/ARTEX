@@ -1,82 +1,126 @@
-// Translation keys for 峰巢同步 → 项目与任务 (project authorization, submission behavior, per-task project binding).
+// Translation keys for 峰巢同步 → 同步规则 (task ↔ project connections and per-project submission behavior).
 export const vulnhubProjectsMessages: Record<string, readonly [string, string]> = {
-  "vulnhubProjectsPanel.title": ["项目与任务", "Projects & tasks"],
+  "vulnhubProjectsPanel.title": ["同步规则", "Sync rules"],
   "vulnhubProjectsPanel.description": [
-    "管理峰巢项目授权、提交行为，并为每个任务绑定同步项目。",
-    "Manage VulnHub project authorization, submission behavior and the sync project bound to each task.",
+    "用连线把任务连接到项目，并为每个项目单独设置提交行为：自动提交、批量提交与请求超时。",
+    "Connect tasks to projects with lines and configure submission behavior per project: auto-submit, bulk submission and request timeout.",
   ],
-  "vulnhubProjectsPanel.badge.configured": ["已配置", "Configured"],
-  "vulnhubProjectsPanel.badge.unconfigured": ["未配置", "Not configured"],
   "vulnhubProjectsPanel.refresh": ["刷新", "Refresh"],
   "vulnhubProjectsPanel.refreshing": ["刷新中…", "Refreshing…"],
   "vulnhubProjectsPanel.refreshHint": [
-    "重新读取设置、授权项目、任务与任务项目映射；未保存的修改会被丢弃。",
-    "Reload settings, authorized projects, tasks and task project mappings. Unsaved changes are discarded.",
+    "重新读取任务、授权项目、绑定关系与项目规则；未保存的规则修改会被丢弃。",
+    "Reload tasks, authorized projects, bindings and project rules. Unsaved rule edits are discarded.",
   ],
-  "vulnhubProjectsPanel.loading": ["正在读取项目与任务设置…", "Loading project and task settings…"],
-  "vulnhubProjectsPanel.loadFailedTitle": ["读取项目与任务设置失败", "Could not load project and task settings"],
+  "vulnhubProjectsPanel.loading": ["正在读取同步规则…", "Loading sync rules…"],
+  "vulnhubProjectsPanel.loadFailedTitle": ["读取同步规则失败", "Could not load sync rules"],
   "vulnhubProjectsPanel.loadFailed": [
     "{{message}}。请确认后端服务正常运行后重试。",
     "{{message}}. Make sure the backend is running, then try again.",
   ],
-  "vulnhubProjectsPanel.emptySettings": ["设置接口未返回数据", "The settings request returned no data"],
   "vulnhubProjectsPanel.reload": ["重新加载", "Reload"],
+  "vulnhubProjectsPanel.retry": ["重试", "Retry"],
   "vulnhubProjectsPanel.updatedAt": ["最近刷新：{{time}}", "Last refreshed: {{time}}"],
-  "vulnhubProjectsPanel.unconfiguredTitle": ["峰巢连接尚未配置", "VulnHub connection is not configured"],
-  "vulnhubProjectsPanel.unconfiguredBody": [
-    "请先在系统设置 → 峰巢对接 中保存峰巢地址与服务密钥；完成连接配置后才能选择授权项目、调整提交行为并为任务绑定同步项目。",
-    "Save the VulnHub URL and service key under System settings → VulnHub integration first. Project authorization, submission behavior and task sync projects can be edited once the connection is configured.",
-  ],
-  "vulnhubProjectsPanel.openConnectionSettings": ["前往峰巢对接设置", "Open VulnHub settings"],
-  "vulnhubProjectsPanel.configErrorTitle": ["峰巢配置异常", "VulnHub configuration error"],
-  "vulnhubProjectsPanel.configErrorBody": [
-    "{{message}}。请先到系统设置 → 峰巢对接 修复配置，再回到本页继续。",
-    "{{message}}. Fix the configuration under System settings → VulnHub integration, then return to this page.",
-  ],
   "vulnhubProjectsPanel.error.field": ["字段：{{field}}", "Field: {{field}}"],
   "vulnhubProjectsPanel.error.missing": ["缺少字段：{{fields}}", "Missing fields: {{fields}}"],
   "vulnhubProjectsPanel.error.code": ["错误码：{{code}}", "Error code: {{code}}"],
+  "vulnhubProjectsPanel.unconfiguredTitle": ["峰巢连接尚未配置", "VulnHub connection is not configured"],
+  "vulnhubProjectsPanel.unconfiguredBody": [
+    "请先在系统设置 → 峰巢对接 中保存峰巢地址与服务密钥；未配置时无法加载授权项目，已保存的任务绑定仍会保留。",
+    "Save the VulnHub URL and service key under System settings → VulnHub integration first. Authorized projects cannot be loaded until then; saved task bindings are kept.",
+  ],
+  "vulnhubProjectsPanel.openConnectionSettings": ["前往峰巢对接设置", "Open VulnHub settings"],
+  "vulnhubProjectsPanel.status.loadFailedTitle": ["读取峰巢连接状态失败", "Could not load VulnHub connection status"],
+  "vulnhubProjectsPanel.status.loadFailed": [
+    "{{message}}。任务与项目仍会显示，可重试加载。",
+    "{{message}}. Tasks and projects are still shown; try again.",
+  ],
 
-  "vulnhubProjectsPanel.projects.title": ["项目授权", "Project authorization"],
-  "vulnhubProjectsPanel.projects.description": [
-    "选择允许 ARTEX 提交漏洞的目标项目；任务只能绑定这些授权项目。保存后生效；修改授权范围需重启 ARTEX。",
-    "Choose the projects ARTEX may submit findings to; tasks can only bind to these authorized projects. Changes are saved immediately; changing the authorized scope requires an ARTEX restart.",
+  "vulnhubProjectsPanel.selection.none": [
+    "点击左侧任务，再点击右侧项目完成连线；也可以拖动任务到项目。",
+    "Select a task on the left, then click a project on the right to connect them. You can also drag a task onto a project.",
   ],
-  "vulnhubProjectsPanel.projects.note": [
-    "仅列出当前密钥已授权的项目；新增授权请到峰巢「认证管理 → API 管理 → ARTEX API」。",
-    "Only projects authorized for the current key are listed. To grant access, go to “Access management → API management → ARTEX API” in VulnHub.",
+  "vulnhubProjectsPanel.selection.selected": [
+    "已选任务：{{task}}，点击右侧项目完成连线",
+    "Selected task: {{task}}. Click a project on the right to connect it.",
   ],
-  "vulnhubProjectsPanel.projects.unconfigured": [
-    "保存峰巢连接配置后，可在此选择授权项目。",
-    "Save the VulnHub connection settings to choose authorized projects here.",
+  "vulnhubProjectsPanel.selection.cancel": ["取消选择", "Clear selection"],
+  "vulnhubProjectsPanel.selection.pickTaskFirst": [
+    "请先点击左侧任务，再点击右侧项目完成连线",
+    "Select a task on the left first, then click a project on the right to connect it.",
   ],
-  "vulnhubProjectsPanel.projects.loading": ["正在加载授权项目…", "Loading authorized projects…"],
-  "vulnhubProjectsPanel.projects.loadFailedTitle": ["授权项目列表加载失败", "Could not load authorized projects"],
+  "vulnhubProjectsPanel.selection.revokedTarget": [
+    "该项目授权已解除，无法绑定；请选择其他已授权项目",
+    "This project’s authorization was revoked and it cannot be bound. Choose another authorized project.",
+  ],
+  "vulnhubProjectsPanel.selection.connectLabel": [
+    "将任务「{{task}}」连接到项目「{{project}}」",
+    "Connect task “{{task}}” to project “{{project}}”",
+  ],
+
+  "vulnhubProjectsPanel.tasks.columnTitle": ["任务", "Tasks"],
+  "vulnhubProjectsPanel.tasks.loadFailedTitle": ["任务列表加载失败", "Could not load tasks"],
+  "vulnhubProjectsPanel.tasks.loadFailed": [
+    "{{message}}。其他已加载的数据仍会显示，可重试加载。",
+    "{{message}}. Other loaded data is still shown; try again.",
+  ],
+  "vulnhubProjectsPanel.tasks.mapLoadFailedTitle": ["任务项目绑定加载失败", "Could not load task–project bindings"],
+  "vulnhubProjectsPanel.tasks.mapLoadFailed": [
+    "{{message}}。任务仍可查看，但当前绑定可能不是最新；可重试加载。",
+    "{{message}}. Tasks are still shown, but current bindings may be stale; try again.",
+  ],
+  "vulnhubProjectsPanel.tasks.empty": ["暂无任务，请先创建任务", "No tasks yet — create a task first"],
+  "vulnhubProjectsPanel.tasks.emptyHint": [
+    "创建任务后回到本页，点击任务再点击项目即可完成连线。",
+    "Once a task exists, return here, click the task, then click the project to connect them.",
+  ],
+  "vulnhubProjectsPanel.tasks.dragTitle": [
+    "点击选择任务，或拖动到右侧项目完成连线",
+    "Click to select this task, or drag it onto a project on the right to connect it.",
+  ],
+  "vulnhubProjectsPanel.tasks.boundTo": ["已连接至 {{project}}", "Connected to {{project}}"],
+  "vulnhubProjectsPanel.tasks.boundRevoked": [
+    "已连接至 {{project}}（授权已解除，暂停推送）",
+    "Connected to {{project}} (authorization revoked; sync paused)",
+  ],
+  "vulnhubProjectsPanel.tasks.unboundHint": [
+    "未绑定项目；点击选择后连接右侧项目",
+    "No project bound. Select this task, then connect it to a project on the right.",
+  ],
+  "vulnhubProjectsPanel.tasks.savingRow": ["正在连接…", "Connecting…"],
+  "vulnhubProjectsPanel.tasks.bindSuccess": [
+    "任务「{{task}}」已连接到项目「{{project}}」",
+    "Task “{{task}}” connected to project “{{project}}”",
+  ],
+  "vulnhubProjectsPanel.tasks.bindFailed": [
+    "连接任务「{{task}}」到项目「{{project}}」失败：{{message}}",
+    "Could not connect task “{{task}}” to project “{{project}}”: {{message}}",
+  ],
+
+  "vulnhubProjectsPanel.projects.columnTitle": ["项目", "Projects"],
+  "vulnhubProjectsPanel.projects.loadFailedTitle": ["项目列表加载失败", "Could not load projects"],
   "vulnhubProjectsPanel.projects.loadFailed": [
-    "{{message}}。已保留当前已选项目，可重试加载。",
-    "{{message}}. Current selections were kept; try again.",
+    "{{message}}。任务仍可查看，可重试加载。",
+    "{{message}}. Tasks are still shown; try again.",
   ],
-  "vulnhubProjectsPanel.projects.reload": ["重新加载项目", "Reload projects"],
-  "vulnhubProjectsPanel.projects.selected": ["已选 {{count}} 项", "{{count}} selected"],
-  "vulnhubProjectsPanel.projects.selectAll": ["全选", "Select all"],
-  "vulnhubProjectsPanel.projects.clearAll": ["清空", "Clear"],
-  "vulnhubProjectsPanel.projects.empty": [
-    "当前密钥尚未获得任何项目授权。",
-    "No projects are authorized for the current key yet.",
-  ],
+  "vulnhubProjectsPanel.projects.empty": ["暂无可同步的项目", "No projects available for sync"],
   "vulnhubProjectsPanel.projects.emptyHint": [
-    "请前往峰巢「认证管理 → API 管理 → ARTEX API」为当前密钥授权项目，然后重新加载。",
-    "Grant projects to this key in VulnHub (Access management → API management → ARTEX API), then reload.",
+    "当前密钥尚未授权任何项目；请到峰巢为密钥授权项目后重新加载。",
+    "No projects are authorized for the current key. Grant projects in VulnHub, then reload.",
   ],
-  "vulnhubProjectsPanel.projects.fallback": [
-    "项目列表不可用，以下为已保存的项目 ID：",
-    "The project list is unavailable; the saved project IDs are shown below:",
+  "vulnhubProjectsPanel.projects.nodeAriaLabel": ["项目 {{project}}", "Project {{project}}"],
+  "vulnhubProjectsPanel.projects.connectBadge": ["点击连接", "Click to connect"],
+  "vulnhubProjectsPanel.projects.connectedBadge": ["当前连接", "Connected"],
+  "vulnhubProjectsPanel.projects.dropBadge": ["松开以连接", "Drop to connect"],
+  "vulnhubProjectsPanel.projects.revokedBadge": ["授权已解除", "Authorization revoked"],
+  "vulnhubProjectsPanel.projects.revokedNote": [
+    "授权已解除（暂停推送，绑定保留）",
+    "Authorization revoked (sync paused; bindings kept)",
   ],
-  "vulnhubProjectsPanel.projects.fallbackDetail": [
-    "以下已保存的项目 ID 不在当前授权列表中，保留以避免丢失配置：",
-    "These saved project IDs are not in the authorized list; they are kept so configuration is not lost:",
+  "vulnhubProjectsPanel.projects.rulesUnavailable": [
+    "项目规则加载失败，暂时无法编辑；请重新加载。",
+    "Project rules could not be loaded, so editing is unavailable; reload to try again.",
   ],
-  "vulnhubProjectsPanel.projects.fallbackBadge": ["已保存", "Saved"],
+
   "vulnhubProjectsPanel.phase.notStarted": ["未开始", "Not started"],
   "vulnhubProjectsPanel.phase.firstTest": ["初测", "Initial test"],
   "vulnhubProjectsPanel.phase.retest": ["复测", "Retest"],
@@ -91,152 +135,42 @@ export const vulnhubProjectsMessages: Record<string, readonly [string, string]> 
   "vulnhubProjectsPanel.phase.draft": ["草稿", "Draft"],
   "vulnhubProjectsPanel.phase.closed": ["已关闭", "Closed"],
 
-  "vulnhubProjectsPanel.policy.title": ["提交行为", "Submission behavior"],
-  "vulnhubProjectsPanel.policy.description": [
-    "控制自动提交开关、复测拦截、批量异步与请求超时。",
-    "Control auto-submit switches, retest blocking, async bulk submission and request timeout.",
+  "vulnhubProjectsPanel.rules.defaultsHint": [
+    "默认自动提交、批量提交、超时 30s；每个项目可单独设置",
+    "Defaults: auto-submit on, bulk submission on, 30s timeout; each project can be configured separately",
   ],
-  "vulnhubProjectsPanel.autoSubmit.label": ["自动提交初测发现", "Automatically submit initial findings"],
-  "vulnhubProjectsPanel.autoSubmit.help": [
-    "漏洞确认入库后自动提交到峰巢；关闭后改为手动提交。修改后无需重启。",
-    "Submit confirmed findings to VulnHub automatically after they are saved; when off, submit them manually. No restart is required.",
+  "vulnhubProjectsPanel.rules.loadFailedTitle": ["项目同步规则加载失败", "Could not load project sync rules"],
+  "vulnhubProjectsPanel.rules.loadFailed": [
+    "{{message}}。任务连接仍可查看，但项目规则暂时无法编辑；可重试加载。",
+    "{{message}}. Task connections are still shown, but project rules cannot be edited right now; try again.",
   ],
-  "vulnhubProjectsPanel.blockNewInRetest.label": ["复测期禁止新发现", "Block new findings during retest"],
-  "vulnhubProjectsPanel.blockNewInRetest.help": [
-    "项目处于复测阶段时，本地拒绝入库新的漏洞，仅允许补充已有漏洞的复测结果（默认开启）。",
-    "While a project is in the retest phase, reject new findings locally and only allow retest results for existing findings (enabled by default).",
+  "vulnhubProjectsPanel.rules.title": ["本项目提交行为", "Submission behavior for this project"],
+  "vulnhubProjectsPanel.rules.autoSubmit.label": ["自动提交", "Auto-submit"],
+  "vulnhubProjectsPanel.rules.autoSubmit.help": [
+    "自动提交连接任务的新发现到本项目",
+    "Automatically submit new findings from connected tasks to this project",
   ],
-  "vulnhubProjectsPanel.bulkAsync.label": ["批量异步提交", "Asynchronous bulk submission"],
-  "vulnhubProjectsPanel.bulkAsync.help": [
-    "批量提交时优先使用峰巢异步任务接口，适合大批量导入；单条提交不受影响。",
-    "Prefer VulnHub’s asynchronous job endpoint for bulk submissions; ideal for large batches. Single submissions are unaffected.",
+  "vulnhubProjectsPanel.rules.bulkAsync.label": ["批量提交", "Bulk submission"],
+  "vulnhubProjectsPanel.rules.bulkAsync.help": [
+    "批量提交时优先使用峰巢异步任务接口",
+    "Prefer VulnHub’s asynchronous job endpoint for bulk submissions",
   ],
-  "vulnhubProjectsPanel.scopeGuard.label": ["项目范围硬守卫", "Strict project scope guard"],
-  "vulnhubProjectsPanel.scopeGuard.help": [
-    "启用后，所有网络操作的目标必须在已授权项目的范围内；越权目标会在本地被拦截且不发请求。修改后需重启 ARTEX。",
-    "When enabled, every network target must fall within the authorized projects; out-of-scope targets are blocked locally with no request sent. Restart ARTEX after changing.",
+  "vulnhubProjectsPanel.rules.timeout.label": ["请求超时", "Request timeout"],
+  "vulnhubProjectsPanel.rules.timeout.help": ["范围 1–300 秒", "1–300 seconds"],
+  "vulnhubProjectsPanel.rules.timeout.unit": ["秒", "seconds"],
+  "vulnhubProjectsPanel.rules.save": ["保存规则", "Save rules"],
+  "vulnhubProjectsPanel.rules.saving": ["保存中…", "Saving…"],
+  "vulnhubProjectsPanel.rules.unsaved": ["有未保存的修改", "Unsaved changes"],
+  "vulnhubProjectsPanel.rules.saved": [
+    "项目「{{project}}」的提交行为已保存",
+    "Submission behavior for “{{project}}” saved",
   ],
-  "vulnhubProjectsPanel.restartBadge": ["需重启", "Restart required"],
-  "vulnhubProjectsPanel.timeout.label": ["请求超时", "Request timeout"],
-  "vulnhubProjectsPanel.timeout.help": [
-    "调用峰巢 API 的超时时间，范围 1–300 秒，默认 30。",
-    "Timeout for VulnHub API calls, from 1 to 300 seconds (default 30).",
+  "vulnhubProjectsPanel.rules.saveFailed": [
+    "保存项目「{{project}}」的提交行为失败：{{message}}",
+    "Could not save submission behavior for “{{project}}”: {{message}}",
   ],
-  "vulnhubProjectsPanel.timeout.unit": ["秒", "seconds"],
   "vulnhubProjectsPanel.validation.timeout": [
     "请求超时必须是 1–300 之间的整数",
     "Timeout must be a whole number between 1 and 300",
-  ],
-  "vulnhubProjectsPanel.validation.unconfigured": [
-    "请先在系统设置 → 峰巢对接 中完成连接配置",
-    "Configure the VulnHub connection under System settings → VulnHub integration first",
-  ],
-  "vulnhubProjectsPanel.save": ["保存", "Save"],
-  "vulnhubProjectsPanel.saving": ["保存中…", "Saving…"],
-  "vulnhubProjectsPanel.saveAndRestart": ["保存并重启", "Save and restart"],
-  "vulnhubProjectsPanel.saveAndRestartHint": [
-    "保存当前设置并立即重启 ARTEX；即使没有修改也会重启。",
-    "Save the current settings and restart ARTEX immediately; this restarts even when nothing changed.",
-  ],
-  "vulnhubProjectsPanel.savingAndRestarting": ["正在保存并重启…", "Saving and restarting…"],
-  "vulnhubProjectsPanel.saveSuccess": [
-    "项目授权与提交行为已保存",
-    "Project authorization and submission behavior saved",
-  ],
-  "vulnhubProjectsPanel.savedRestartRequired": [
-    "已保存，项目授权修改需重启 ARTEX 后生效",
-    "Saved. Restart ARTEX for the project authorization changes to take effect.",
-  ],
-  "vulnhubProjectsPanel.savedNoRestart": ["设置已保存，无需重启", "Settings saved; no restart needed"],
-  "vulnhubProjectsPanel.saveFailed": ["保存失败：{{message}}", "Could not save: {{message}}"],
-  "vulnhubProjectsPanel.restartRequiredTitle": ["需要重启 ARTEX", "ARTEX restart required"],
-  "vulnhubProjectsPanel.restartRequiredBody": [
-    "项目授权修改需重启 ARTEX 后生效。点击「重启 ARTEX」将保存当前设置并立即重启服务。",
-    "Project authorization changes take effect after ARTEX restarts. Select “Restart ARTEX” to save the current settings and restart the service immediately.",
-  ],
-  "vulnhubProjectsPanel.restartNow": ["重启 ARTEX", "Restart ARTEX"],
-  "vulnhubProjectsPanel.restartingTitle": ["正在重启 ARTEX", "Restarting ARTEX"],
-  "vulnhubProjectsPanel.restartingBody": [
-    "正在等待服务恢复（每 2 秒检查一次，最长约 60 秒）…",
-    "Waiting for the service to come back (checking every 2 seconds, up to about 60 seconds)…",
-  ],
-  "vulnhubProjectsPanel.restartingButton": ["正在重启…", "Restarting…"],
-  "vulnhubProjectsPanel.restartDone": [
-    "ARTEX 已重启，项目与任务设置已生效",
-    "ARTEX restarted; project and task settings are active",
-  ],
-  "vulnhubProjectsPanel.restartTimeout": [
-    "等待 ARTEX 重启超时。请检查服务是否正常运行，然后刷新页面重试。",
-    "Timed out waiting for ARTEX to restart. Check that the service is running, then refresh and try again.",
-  ],
-  "vulnhubProjectsPanel.restartWarning": [
-    "未能确认服务已恢复。请检查 ARTEX 进程或容器日志，确认服务可用后刷新页面。",
-    "Could not confirm that the service is back. Check the ARTEX process or container logs, then refresh once the service is available.",
-  ],
-  "vulnhubProjectsPanel.unsaved": ["有未保存的修改", "Unsaved changes"],
-  "vulnhubProjectsPanel.allSaved": ["所有修改已保存", "All changes saved"],
-  "vulnhubProjectsPanel.savedNeedsRestart": ["已保存，等待重启生效", "Saved; waiting for restart"],
-
-  "vulnhubProjectsPanel.tasks.title": ["任务同步项目", "Per-task sync projects"],
-  "vulnhubProjectsPanel.tasks.description": [
-    "每个任务绑定一个项目；多个任务可以绑定同一个项目；未绑定项目的任务无法提交到峰巢。",
-    "Each task is bound to one project. Multiple tasks can be bound to the same project. Tasks without a bound project cannot be submitted to VulnHub.",
-  ],
-  "vulnhubProjectsPanel.tasks.loading": ["正在加载任务与项目映射…", "Loading tasks and project mappings…"],
-  "vulnhubProjectsPanel.tasks.loadFailedTitle": ["任务列表加载失败", "Could not load tasks"],
-  "vulnhubProjectsPanel.tasks.loadFailed": [
-    "{{message}}。已保留其他已加载的数据，可重试加载。",
-    "{{message}}. Other loaded data was kept; try again.",
-  ],
-  "vulnhubProjectsPanel.tasks.mapLoadFailedTitle": ["任务项目映射加载失败", "Could not load task project mappings"],
-  "vulnhubProjectsPanel.tasks.mapLoadFailed": [
-    "{{message}}。仍会显示任务列表，但当前映射可能不是最新；可重试加载。",
-    "{{message}}. The task list is still shown, but current mappings may be stale; try again.",
-  ],
-  "vulnhubProjectsPanel.tasks.reload": ["刷新任务", "Reload tasks"],
-  "vulnhubProjectsPanel.tasks.refreshing": ["刷新中…", "Refreshing…"],
-  "vulnhubProjectsPanel.tasks.retry": ["重试", "Retry"],
-  "vulnhubProjectsPanel.tasks.count": ["任务数：{{count}}", "Tasks: {{count}}"],
-  "vulnhubProjectsPanel.tasks.empty": ["暂无任务", "No tasks yet"],
-  "vulnhubProjectsPanel.tasks.emptyHint": [
-    "请先在「任务」页创建任务，再回来为每个任务选择一个项目。",
-    "Create tasks on the Tasks page first, then come back to choose a project for each task.",
-  ],
-  "vulnhubProjectsPanel.tasks.selectLabel": ["{{task}} 的同步项目", "Sync project for {{task}}"],
-  "vulnhubProjectsPanel.tasks.unboundPlaceholder": ["未绑定项目", "No project bound"],
-  "vulnhubProjectsPanel.tasks.unboundTitle": [
-    "未绑定项目的任务：{{count}} 个",
-    "Tasks without a bound project: {{count}}",
-  ],
-  "vulnhubProjectsPanel.tasks.unboundWarning": [
-    "未绑定项目的任务无法提交到峰巢。",
-    "Tasks without a bound project cannot be submitted to VulnHub.",
-  ],
-  "vulnhubProjectsPanel.tasks.pickProjectHint": ["请为该任务选择一个项目", "Choose a project for this task"],
-  "vulnhubProjectsPanel.tasks.revokedSuffix": ["（授权已解除，暂停推送）", " (authorization revoked; push paused)"],
-  "vulnhubProjectsPanel.tasks.revokedHint": [
-    "峰巢已解除该项目的密钥授权，暂停推送；任务绑定保留，授权恢复后可继续。",
-    "The key's authorization for this project was revoked on VulnHub, so pushing is paused. The task binding is retained and resumes once authorization is restored.",
-  ],
-  "vulnhubProjectsPanel.tasks.noAuthorized": [
-    "当前没有已授权的项目；请先在上方选择并保存项目授权，再为任务选择项目。",
-    "No projects are authorized yet. Select and save project authorization above before choosing a project for a task.",
-  ],
-  "vulnhubProjectsPanel.tasks.unsavedScopeHint": [
-    "项目授权有未保存的修改；任务项目下拉仍使用已保存的授权项目，保存项目授权后才会更新。",
-    "Project authorization has unsaved changes. The task project lists still use the saved authorization; save it to update them.",
-  ],
-  "vulnhubProjectsPanel.tasks.staleHint": [
-    "该项目不在当前已授权项目中，当前视为未绑定项目，请重新选择一个项目。",
-    "This project is no longer authorized and is treated as unbound. Choose an authorized project.",
-  ],
-  "vulnhubProjectsPanel.tasks.savingRow": ["正在保存…", "Saving…"],
-  "vulnhubProjectsPanel.tasks.saved": [
-    "任务「{{task}}」将同步到 {{project}}",
-    "Task “{{task}}” will sync to {{project}}",
-  ],
-  "vulnhubProjectsPanel.tasks.saveFailed": [
-    "保存任务「{{task}}」的同步项目失败：{{message}}",
-    "Could not save the sync project for task “{{task}}”: {{message}}",
   ],
 };

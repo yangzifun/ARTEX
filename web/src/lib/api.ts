@@ -135,6 +135,8 @@ import type {
   VulnhubJobResult,
   VulnhubProject,
   VulnhubProjectList,
+  VulnhubProjectSyncRule,
+  VulnhubProjectSyncRules,
   VulnhubSettings,
   VulnhubSettingsSaveResult,
   VulnhubSettingsUpdate,
@@ -1449,6 +1451,19 @@ export const api = {
     put<VulnhubTaskProjects>(`/vulnhub/task-projects/${encodeURIComponent(taskId)}`, { projectId }).then((r) => ({
       ...r,
       task_projects: r?.task_projects && typeof r.task_projects === "object" ? r.task_projects : {},
+    })),
+  /** Per-project submission behavior (defaults: auto_submit=true, bulk_async=true, timeout=30). */
+  vulnhubProjectSync: () =>
+    get<VulnhubProjectSyncRules>("/vulnhub/project-sync").then((r) => ({
+      ok: r?.ok !== false,
+      rules: r?.rules && typeof r.rules === "object" ? r.rules : {},
+      defaults: r?.defaults ?? { auto_submit: true, bulk_async: true, timeout_seconds: 30 },
+    })),
+  saveVulnhubProjectSync: (projectId: string, rule: VulnhubProjectSyncRule) =>
+    put<VulnhubProjectSyncRules>(`/vulnhub/project-sync/${encodeURIComponent(projectId)}`, rule).then((r) => ({
+      ok: r?.ok !== false,
+      rules: r?.rules && typeof r.rules === "object" ? r.rules : {},
+      defaults: r?.defaults ?? { auto_submit: true, bulk_async: true, timeout_seconds: 30 },
     })),
 
   // ---- MCP 服务端（ARTEX 对外暴露的 /mcp）：开关、访问令牌、调用审计 ----

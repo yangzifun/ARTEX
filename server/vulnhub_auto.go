@@ -37,13 +37,14 @@ func (s *Server) findingRecorder() agent.FindingRecorder {
 
 // kickVulnhubAuto schedules an auto submission when configured. It is safe to
 // call after every report/evidence update: the submitter's unchanged-payload
-// replay check makes repeats cheap. Default autoSubmit=false returns at once.
+// replay check makes repeats cheap. Auto-submit is controlled per project by
+// its sync rule (default ON); the legacy global autoSubmit flag is ignored.
 func (s *Server) kickVulnhubAuto(findingID int64, trigger string) {
 	if s == nil || findingID <= 0 || s.ctx == nil || s.ctx.Err() != nil || s.m == nil || s.m.pg == nil {
 		return
 	}
 	cfg, err := config.LoadVulnhub()
-	if err != nil || !cfg.Configured() || !cfg.AutoSubmit {
+	if err != nil || !cfg.Configured() {
 		return
 	}
 	// No global default project: auto-submit only runs when the finding's task
@@ -62,6 +63,11 @@ func (s *Server) kickVulnhubAuto(findingID int64, trigger string) {
 		log.Printf("[vulnhub] auto submit finding #%d: platform revoked key authorization for project %s; skipping push (task binding and saved project link kept)", findingID, projectID)
 		return
 	}
+	rule := s.vulnhubProjectSyncRuleFor(context.Background(), projectID)
+	if !rule.AutoSubmit {
+		log.Printf("[vulnhub] auto submit finding #%d: auto-submit is disabled for project %s sync rule; skipping", findingID, projectID)
+		return
+	}
 	go func() {
 		defer func() {
 			if rec := recover(); rec != nil {
@@ -70,7 +76,7 @@ func (s *Server) kickVulnhubAuto(findingID int64, trigger string) {
 		}()
 		ctx, cancel := context.WithTimeout(s.ctx, 3*time.Minute)
 		defer cancel()
-		sub, err := s.newVulnhubSubmitter()
+		sub, err := s.newVulnhubSubmitterWithTimeout(rule.TimeoutSeconds)
 		if err != nil {
 			log.Printf("[vulnhub] auto submit finding #%d (%s): %v", findingID, trigger, err)
 			return
