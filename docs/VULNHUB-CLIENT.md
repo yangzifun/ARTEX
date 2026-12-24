@@ -546,3 +546,12 @@ ARTEX 控制台 **系统配置** 左侧目录新增独立子页面 **峰巢对�
   - 兼容：`resolveProject` 的旧默认/单项目回退仍供 handler-core 测试与历史只读接口使用，但真实服务器上的上述提交入口已由任务绑定短路，不会落到默认项目。
 - **Findings 提交 Dialog**：新增 props `taskProjects` + `requireTaskProject`；项目由所选 finding 的任务绑定派生并锁定（Select disabled）；未绑定 → 提示先去绑定；多任务绑定不同项目 → 提示按项目分批；两种状态均禁用提交并给出 `/function/vulnhub#projects` 链接。项目选择不再回退默认项目。
 - **验证**：`go build ./...`；`go test ./server -run 'Vulnhub' -count=1` PASS；`tsc` 0；i18n 14/14；Next build 0；`screen-pages` PASS。
+
+### 15.11 Findings 页漏洞直接传给项目（v0.3.43-vulnhub.11）
+
+- **行内直传**：`FindingsTable` 未提交且任务已绑定项目的 finding 操作列显示 **「传给项目」**（`SendIcon`）；点击调用 `POST /api/exploration/findings/{id}/vulnhub/submit`（**不带 projectId**，由后端按任务绑定路由）；成功 toast 显示平台编号并刷新 submission/status；失败弹出 `VulnhubDirectResultDialog` 显示错误码/message/`missing[]`。
+- **项目显示**：已绑定任务的项目名/编号显示在 finding 名称下方（`峰巢项目：…`）；未绑定任务操作列显示 **「去绑定项目」** 链接（`/function/vulnhub#projects`），不触发提交。
+- **勾选批量直传**：选中后工具栏新增 **「传给项目」** 按钮（现有「提交峰巢」Dialog 保留）；逐个调用单条提交（无 projectId），因此不同任务可各自提交到自身绑定的项目；已提交的 finding 跳过；结果 Dialog 汇总成功/失败、项目、平台编号、错误、缺失要素；toast 汇总成功/失败数量。
+- **实现位置**：`web/src/components/vulnhub-direct-result-dialog.tsx`（新增）；`FindingsTable` 可选 props `onVulnhubDirect / vulnhubDirectBusy / vulnhubProjectLabelFor`；`findings/page.tsx` 加载 `vulnhubProjects`、`vulnhubProjectLabelFor`、`submitFindingDirect`（行内）与 `submitSelectedDirect`（批量）；`vulnhub-action-messages.ts` 新增 `vulnhubAction.row.action/busy/bind/targetTitle/projectLine`、`toolbar.direct*`、`direct.*` 等 zh/en keys；`i18n.test.cjs` 纳入新 Dialog。
+- **边界**：直传不绕过 v10 任务绑定约束；未绑定/未授权项目会失败并提示；直传逐条模式可跨项目，不需要 `bulk-async` 的同项目限制；已提交 finding 需在状态 Dialog 中重新提交。
+- **验证**：`tsc` 0；i18n 14/14；Next build 0；`screen-pages` PASS；Go 无改动。

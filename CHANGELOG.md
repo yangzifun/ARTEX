@@ -57,6 +57,15 @@
   - **修复**：`client/vulnhub.Status` 改用 `POST /artex/heartbeat` 并映射为 ARTEX actor（平台 `/auth/me` 仅 JWT，服务密钥恒 401，之前「测试连接」会 502）；`restart_required` 对 base_url 做归一化比较（保存未改动的设置不再误报需重启）。
 - **测试/构建**：`client/vulnhub` 全绿（含 ListProjects 6 项）；`server -run 'Vulnhub|SelfUpdateDisabled|...'` 全绿（含 settings 16 项：round-trip/掩码/未知键保留/0600/验证/重启语义/项目分页）；`i18n.test.cjs` 14/14；`npx tsc --noEmit` 0；`NEXT_EXPORT=1 npx next build` 0（36 静态页）；`go build ./...`、`go vet` 0。注：`npm run test:i18n` 仍有一个干净基线可复现的既有 `screen-pages` intelligence 用例失败（与本次无关）。
 
+### Findings 页漏洞可直接传给任务绑定的项目（v0.3.43-vulnhub.11，2026-12-24）
+
+- **发现页行内直传**：未提交且任务已绑定项目的 finding，操作列直接显示 **「传给项目」**（`SendIcon`，带 `传给项目：<项目名 · 编号>` tooltip）；点击即调用单条提交 API（不带 projectId，后端按任务绑定路由），成功 toast 显示平台编号并刷新提交状态/徽标；失败弹出结果 Dialog 展示错误码、message 与 `missing[]`。
+- **发现页项目显示**：已绑定项目的 finding 名称下方显示 `峰巢项目：<项目名 · PJ-编号>`；未绑定任务显示 **「去绑定项目」** 链接（→ `/function/vulnhub#projects`），不误触发提交。
+- **勾选批量直传**：所选工具栏新增 **「传给项目」**（现有「提交峰巢」Dialog 保留用于逐条/bulk-async 高级模式）；批量直传逐个调用单条提交，因此**不同任务可各自落到自己的绑定项目**；已提交的 finding 自动跳过（全已提交时提示无需重复）；结束后弹出「传给项目结果」Dialog（成功/失败、项目、平台编号、错误、缺失要素），并 toast 汇总。
+- **新增** `VulnhubDirectResultDialog`（`web/src/components/vulnhub-direct-result-dialog.tsx`）；`FindingsTable` 新增 `onVulnhubDirect / vulnhubDirectBusy / vulnhubProjectLabelFor` 可选 props；`vulnhub-action-messages.ts` 新增 22 条 zh/en keys。
+- **保留**：任务绑定强约束（v10；未绑定/跨项目 Dialog 阻断、后端 409）；提交 Dialog 仍可由工具栏「提交峰巢」使用。
+- 验证：`npx tsc --noEmit` 0；`i18n.test.cjs` 14/14；`NEXT_EXPORT=1 npx next build` 0；`screen-pages` PASS；Go 无改动。
+
 ### 删除默认项目：改为任务 ↔ 项目绑定（v0.3.43-vulnhub.10，2026-12-24）
 
 - **删除默认项目**：峰巢同步「项目与任务 → 提交行为」不再有「默认项目」；提交行为只保留自动提交初测、复测期阻断、bulk-async、范围守卫、超时。策略保存显式发送 `default_project_id: ""` 清除历史默认值；205 config 同步清零 `vulnhub.defaultProjectId`。**没有默认项目回退**。

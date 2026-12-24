@@ -45,9 +45,11 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { VulnhubFindingStateDialog } from "@/components/vulnhub-finding-state-dialog";
+import { VulnhubDirectResultDialog, type VulnhubDirectResultItem } from "@/components/vulnhub-direct-result-dialog";
 import { VulnhubSubmitDialog } from "@/components/vulnhub-submit-dialog";
 import { useUITranslation } from "@/i18n/use-ui-translation";
-import { api } from "@/lib/api";
+import { localizedError } from "@/i18n/errors";
+import { ApiError, api } from "@/lib/api";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { SEVERITY_FILTER_OPTIONS, statusMeta } from "@/lib/status";
 import type {
@@ -60,6 +62,7 @@ import type {
   FindingStatus,
   Severity,
   VulnhubStatus,
+  VulnhubProject,
   VulnhubSubmission,
   VulnhubTaskProjects,
 } from "@/lib/types";
@@ -180,6 +183,34 @@ function minimalVulnhubFinding(id: string): Finding {
   };
 }
 
+function extractVulnhubMissing(error: unknown): string[] {
+  if (!(error instanceof ApiError)) return [];
+  const raw = error.data?.missing;
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const entry of raw) {
+    if (typeof entry === "string") {
+      if (entry.trim()) out.push(entry.trim());
+      continue;
+    }
+    if (entry && typeof entry === "object") {
+      const row = entry as Record<string, unknown>;
+      const label =
+        (typeof row.label === "string" && row.label.trim()) ||
+        (typeof row.field === "string" && row.field.trim()) ||
+        (typeof row.key === "string" && row.key.trim()) ||
+        "";
+      const detail =
+        (typeof row.hint === "string" && row.hint.trim()) ||
+        (typeof row.message === "string" && row.message.trim()) ||
+        "";
+      const text = [label, detail].filter(Boolean).join("：");
+      if (text) out.push(text);
+    }
+  }
+  return out;
+}
+
 export default function FindingsPage() {
   const { ui, liveUI } = useUITranslation();
 
@@ -218,6 +249,11 @@ export default function FindingsPage() {
   const [vulnhubInitialProjectId, setVulnhubInitialProjectId] = React.useState("");
   const [vulnhubSubmitFindings, setVulnhubSubmitFindings] = React.useState<Finding[] | null>(null);
   const [vulnhubStateFinding, setVulnhubStateFinding] = React.useState<Finding | null>(null);
+  const [vulnhubProjects, setVulnhubProjects] = React.useState<VulnhubProject[]>([]);
+  const [vulnhubDirectBusy, setVulnhubDirectBusy] = React.useState<Set<string>>(new Set());
+  const [vulnhubDirectResults, setVulnhubDirectResults] = React.useState<VulnhubDirectResultItem[]>([]);
+  const [vulnhubDirectResultOpen, setVulnhubDirectResultOpen] = React.useState(false);
+  const vulnhubDirectLocks = React.useRef<Set<string>>(new Set());
   const activeRetestFingerprint = Object.values(activeRetests)
     .map((item) => item.id)
     .join(",");
@@ -385,7 +421,16 @@ export default function FindingsPage() {
       const result: VulnhubTaskProjects = await api.vulnhubTaskProjects();
       setVulnhubTaskProjectMap(result.task_projects ?? {});
     } catch {
-      // Task-level sync projects are optional; keep the default fallback.
+      // Task bindings may be unavailable before config; submit stays blocked until loaded.
+    }
+  }, []);
+
+  const refreshVulnhubProjects = React.useCallback(async () => {
+    try {
+      const result = await api.vulnhubProjects();
+      setVulnhubProjects(result.items ?? []);
+    } catch {
+      setVulnhubProjects([]);
     }
   }, []);
 
@@ -398,7 +443,8 @@ export default function FindingsPage() {
     void refreshVulnhubStatus();
     void refreshVulnhubSubmissions();
     void refreshVulnhubTaskProjects();
-  }, [refreshVulnhubStatus, refreshVulnhubSubmissions, refreshVulnhubTaskProjects]);
+    void refreshVulnhubProjects();
+  }, [refreshVulnhubStatus, refreshVulnhubSubmissions, refreshVulnhubTaskProjects, refreshVulnhubProjects]);
 
   const taskProjectForFinding = React.useCallback(
     (finding: Finding | null | undefined): string => {
@@ -407,6 +453,20 @@ export default function FindingsPage() {
       return (vulnhubTaskProjectMap[String(taskId)] ?? "").trim();
     },
     [vulnhubTaskProjectMap],
+  );
+
+  const vulnhubProjectLabelFor = React.useCallback(
+    (finding: Finding | null | undefined): string => {
+      const projectId = taskProjectForFinding(finding);
+      if (!projectId) return "";
+      const project = vulnhubProjects.find((item) => item.id === projectId);
+      const label = [project?.name, project?.code]
+        .map((part) => (part ?? "").trim())
+        .filter(Boolean)
+        .join(" · ");
+      return label || projectId;
+    },
+    [taskProjectForFinding, vulnhubProjects],
   );
 
   const openVulnhubAction = React.useCallback(
@@ -419,7 +479,7 @@ export default function FindingsPage() {
     [vulnhubSubmissionMap, taskProjectForFinding],
   );
 
-  const openVulnhubSubmitForSelected = React.useCallback(() => {
+  const collectSelectedFindings = React.useCallback((): Finding[] => {
     const known = new Map<string, Finding>();
     for (const finding of flat.items) {
       if (finding.finding_id) known.set(finding.finding_id, finding);
@@ -433,15 +493,134 @@ export default function FindingsPage() {
     for (const id of selectedIds) {
       selected.push(known.get(id) ?? minimalVulnhubFinding(id));
     }
-    if (selected.length > 0) {
-      // Only preselect a task project when every selected finding belongs to a
-      // task with the same non-empty mapping; otherwise fall back to the default.
-      const projects = selected.map((finding) => taskProjectForFinding(finding));
-      const shared = projects.length > 0 && projects[0] !== "" && projects.every((p) => p === projects[0]);
-      setVulnhubInitialProjectId(shared ? projects[0] : "");
-      setVulnhubSubmitFindings(selected);
+    return selected;
+  }, [flat.items, groupFindings, selectedIds]);
+
+  const openVulnhubSubmitForSelected = React.useCallback(() => {
+    const selected = collectSelectedFindings();
+    if (selected.length === 0) return;
+    const projects = selected.map((finding) => taskProjectForFinding(finding));
+    const shared = projects.length > 0 && projects[0] !== "" && projects.every((p) => p === projects[0]);
+    setVulnhubInitialProjectId(shared ? projects[0] : "");
+    setVulnhubSubmitFindings(selected);
+  }, [collectSelectedFindings, taskProjectForFinding]);
+
+  const submitFindingDirectAttempt = React.useCallback(
+    async (finding: Finding): Promise<VulnhubDirectResultItem> => {
+      const findingId = (finding.finding_id ?? "").trim();
+      const name = (finding.name || finding.vulnclass || finding.summary || `#${findingId}`).trim();
+      const projectLabel = vulnhubProjectLabelFor(finding);
+      if (!findingId) {
+        return {
+          findingId: "",
+          name,
+          projectLabel,
+          ok: false,
+          message: t("vulnhubAction.direct.noIdMessage"),
+        };
+      }
+      if (!projectLabel) {
+        return {
+          findingId,
+          name,
+          projectLabel: "",
+          ok: false,
+          message: t("vulnhubAction.direct.unboundMessage"),
+        };
+      }
+      try {
+        // No projectId: the backend routes this finding to its task-bound project.
+        const result = await api.submitFindingToVulnhub(findingId);
+        const code = (result.platform_code ?? result.platform_vuln_id ?? "").trim();
+        return { findingId, name, projectLabel, ok: true, code: code || undefined };
+      } catch (error) {
+        return {
+          findingId,
+          name,
+          projectLabel,
+          ok: false,
+          code: error instanceof ApiError ? error.code : undefined,
+          message: localizedError(error, t),
+          missing: extractVulnhubMissing(error),
+        };
+      }
+    },
+    [t, vulnhubProjectLabelFor],
+  );
+
+  const submitFindingDirect = React.useCallback(
+    async (finding: Finding) => {
+      const findingId = (finding.finding_id ?? "").trim();
+      if (!findingId || vulnhubDirectLocks.current.has(findingId)) return;
+      vulnhubDirectLocks.current.add(findingId);
+      setVulnhubDirectBusy((prev) => new Set(prev).add(findingId));
+      try {
+        const item = await submitFindingDirectAttempt(finding);
+        if (item.ok) {
+          toast.success(
+            t("vulnhubAction.direct.successToast", { name: item.name, code: item.code || "OK" }),
+          );
+          refreshVulnhubAfterSubmit();
+        } else {
+          setVulnhubDirectResults([item]);
+          setVulnhubDirectResultOpen(true);
+        }
+      } finally {
+        vulnhubDirectLocks.current.delete(findingId);
+        setVulnhubDirectBusy((prev) => {
+          const next = new Set(prev);
+          next.delete(findingId);
+          return next;
+        });
+      }
+    },
+    [refreshVulnhubAfterSubmit, submitFindingDirectAttempt, t],
+  );
+
+  const submitSelectedDirect = React.useCallback(async () => {
+    if (vulnhubDirectLocks.current.size > 0) return;
+    const selected = collectSelectedFindings();
+    if (selected.length === 0) {
+      toast.info(t("vulnhubAction.direct.none"));
+      return;
     }
-  }, [flat.items, groupFindings, selectedIds, taskProjectForFinding]);
+    const pending = selected.filter(
+      (finding) => !finding.finding_id || !vulnhubSubmissionMap[finding.finding_id],
+    );
+    if (pending.length === 0) {
+      toast.info(t("vulnhubAction.direct.allSubmitted"));
+      return;
+    }
+    const ids = pending.map((finding) => finding.finding_id ?? "").filter(Boolean);
+    for (const id of ids) vulnhubDirectLocks.current.add(id);
+    setVulnhubDirectBusy((prev) => {
+      const next = new Set(prev);
+      for (const id of ids) next.add(id);
+      return next;
+    });
+    const results: VulnhubDirectResultItem[] = [];
+    try {
+      for (const finding of pending) {
+        results.push(await submitFindingDirectAttempt(finding));
+      }
+      refreshVulnhubAfterSubmit();
+      setVulnhubDirectResults(results);
+      setVulnhubDirectResultOpen(true);
+      const ok = results.filter((item) => item.ok).length;
+      const failed = results.length - ok;
+      const message = t("vulnhubAction.direct.partialToast", { ok, failed });
+      if (failed === 0) toast.success(message);
+      else toast.error(message);
+    } finally {
+      for (const id of ids) vulnhubDirectLocks.current.delete(id);
+      setVulnhubDirectBusy((prev) => {
+        const next = new Set(prev);
+        for (const id of ids) next.delete(id);
+        return next;
+      });
+    }
+  }, [collectSelectedFindings, refreshVulnhubAfterSubmit, submitFindingDirectAttempt, t, vulnhubSubmissionMap]);
+
 
   const vulnhubUnconfigured = vulnhubStatus !== null && !vulnhubStatus.configured;
 
@@ -1112,6 +1291,9 @@ export default function FindingsPage() {
     onDelete: deleteFinding,
     vulnhubStates: vulnhubSubmissionMap,
     onVulnhubAction: openVulnhubAction,
+    onVulnhubDirect: vulnhubStatus?.configured ? submitFindingDirect : undefined,
+    vulnhubDirectBusy,
+    vulnhubProjectLabelFor: vulnhubStatus?.configured ? vulnhubProjectLabelFor : undefined,
   };
 
   // 平铺视图与资产视图右侧是同一张表 + 同一份分页,只是筛选条件不同。
@@ -1301,15 +1483,31 @@ export default function FindingsPage() {
               {reviewing ? t("findingsAutoMerge.running") : t("findingsAutoMerge.button")}
             </Button>
             {selectedIds.size > 0 && (
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={vulnhubUnconfigured}
-                title={vulnhubUnconfigured ? t("vulnhubAction.toolbar.unconfigured") : undefined}
-                onClick={openVulnhubSubmitForSelected}
-              >
-                <SendIcon /> {t("vulnhubAction.toolbar.submit")}
-              </Button>
+              <>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={vulnhubUnconfigured || vulnhubDirectBusy.size > 0}
+                  title={
+                    vulnhubUnconfigured
+                      ? t("vulnhubAction.toolbar.unconfigured")
+                      : t("vulnhubAction.toolbar.directTitle")
+                  }
+                  onClick={() => void submitSelectedDirect()}
+                >
+                  {vulnhubDirectBusy.size > 0 ? <Spinner /> : <SendIcon />}{" "}
+                  {t("vulnhubAction.toolbar.direct")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={vulnhubUnconfigured}
+                  title={vulnhubUnconfigured ? t("vulnhubAction.toolbar.unconfigured") : undefined}
+                  onClick={openVulnhubSubmitForSelected}
+                >
+                  <SendIcon /> {t("vulnhubAction.toolbar.submit")}
+                </Button>
+              </>
             )}
             <Button size="sm" variant="outline" onClick={openExport}>
               <DownloadIcon /> {ui("screen.76420433f22d1c")}
@@ -1585,6 +1783,12 @@ export default function FindingsPage() {
           }}
         />
       ) : null}
+
+      <VulnhubDirectResultDialog
+        open={vulnhubDirectResultOpen}
+        onOpenChange={setVulnhubDirectResultOpen}
+        items={vulnhubDirectResults}
+      />
 
       <Dialog
         open={deepenFinding !== null}
