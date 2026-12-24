@@ -6,6 +6,7 @@ import Link from "next/link";
 
 import type { TFunction } from "i18next";
 import {
+  ArrowLeftIcon,
   CableIcon,
   CircleAlertIcon,
   FolderKanbanIcon,
@@ -14,6 +15,7 @@ import {
   Link2Icon,
   ListChecksIcon,
   Loader2Icon,
+  PencilIcon,
   PlugZapIcon,
   RefreshCwIcon,
   SaveIcon,
@@ -350,6 +352,7 @@ export function VulnhubProjectsPanel({
   const [ruleDrafts, setRuleDrafts] = React.useState<Record<string, RuleDraft>>({});
   const [ruleErrors, setRuleErrors] = React.useState<Record<string, string>>({});
   const [savingRule, setSavingRule] = React.useState<string | null>(null);
+  const [editRuleProjectId, setEditRuleProjectId] = React.useState<string | null>(null);
 
   const [selectedTaskId, setSelectedTaskId] = React.useState<string | null>(null);
   const [pendingBind, setPendingBind] = React.useState<PendingBind | null>(null);
@@ -697,13 +700,13 @@ export function VulnhubProjectsPanel({
   };
 
   const saveProjectRule = async (projectId: string) => {
-    if (ruleLocked) return;
+    if (ruleLocked) return false;
     const draft = ruleDrafts[projectId];
-    if (!draft) return;
+    if (!draft) return false;
     const timeoutSeconds = parseTimeoutSeconds(draft.timeoutSeconds);
-    if (timeoutSeconds === null) return;
+    if (timeoutSeconds === null) return false;
     const saved = resolveProjectRule(projectSync, projectId);
-    if (sameRuleDraft(draft, saved)) return;
+    if (sameRuleDraft(draft, saved)) return false;
 
     const projectLabel = projectLabelFor(projectId);
     const rule: VulnhubProjectSyncRule = {
@@ -736,8 +739,9 @@ export function VulnhubProjectsPanel({
         return updated;
       });
       toast.success(liveT("vulnhubProjectsPanel.rules.saved", { project: projectLabel }));
+      return true;
     } catch (error) {
-      if (!aliveRef.current) return;
+      if (!aliveRef.current) return false;
       // Roll back the draft to the last saved rule; the error stays on the card.
       setRuleDrafts((prev) => {
         if (!(projectId in prev)) return prev;
@@ -751,10 +755,227 @@ export function VulnhubProjectsPanel({
       });
       setRuleErrors((prev) => ({ ...prev, [projectId]: failure }));
       toast.error(failure);
+      return false;
     } finally {
       if (aliveRef.current) setSavingRule(null);
     }
   };
+
+  const editingNode = editRuleProjectId ? projectNodeById.get(editRuleProjectId) : undefined;
+  if (editRuleProjectId !== null) {
+    const editingProjectId = editRuleProjectId;
+    const editingProject = editingNode?.project;
+    const editingTitle = editingNode
+      ? editingNode.revoked
+        ? editingNode.id
+        : (editingProject?.name || "").trim() || (editingProject?.code || "").trim() || editingNode.id
+      : editingProjectId;
+    const editingCode = (editingProject?.code || "").trim();
+    const editingRevoked = Boolean(editingNode?.revoked);
+    const editingPhase = editingNode && !editingNode.revoked
+      ? phaseLabel((editingProject?.phase || editingProject?.project_phase || editingProject?.status || "").trim(), t)
+      : "";
+    const editingSavedRule = resolveProjectRule(projectSync, editingProjectId);
+    const editingDraft = ruleDrafts[editingProjectId] ?? draftFromRule(editingSavedRule);
+    const editingTimeout = parseTimeoutSeconds(editingDraft.timeoutSeconds);
+    const editingTimeoutInvalid = editingTimeout === null;
+    const editingDirty =
+      ruleDrafts[editingProjectId] !== undefined && !sameRuleDraft(editingDraft, editingSavedRule);
+    const editingSaving = savingRule === editingProjectId;
+    const editingInputsDisabled = savingRule !== null || refreshing || loading || editingRevoked;
+    const editingSaveDisabled =
+      ruleLocked || editingRevoked || ruleDrafts[editingProjectId] === undefined || !editingDirty || editingTimeoutInvalid;
+    const editingError = ruleErrors[editingProjectId];
+
+    return (
+      <Card
+        id={id === "" ? undefined : id}
+        role="region"
+        aria-labelledby="vulnhub-projects-panel-heading"
+        className={cn("scroll-mt-24", className)}
+      >
+        <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3">
+          <div className="flex min-w-0 flex-1 items-start gap-3">
+            <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border bg-muted/60 text-foreground">
+              <PencilIcon className="size-4" aria-hidden="true" />
+            </div>
+            <div className="min-w-0 flex-1 space-y-1">
+              <CardTitle id="vulnhub-projects-panel-heading" className="text-base leading-snug">
+                {t("vulnhubProjectsPanel.edit.title")}
+              </CardTitle>
+              <CardDescription className="leading-relaxed">
+                {t("vulnhubProjectsPanel.edit.description", { project: editingTitle })}
+              </CardDescription>
+            </div>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setEditRuleProjectId(null)}
+            disabled={editingSaving}
+          >
+            <ArrowLeftIcon className="size-3.5" aria-hidden="true" />
+            {t("vulnhubProjectsPanel.edit.back")}
+          </Button>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {!editingNode ? (
+            <Alert>
+              <CircleAlertIcon />
+              <AlertDescription>{t("vulnhubProjectsPanel.edit.notFound")}</AlertDescription>
+            </Alert>
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/20 px-3 py-2.5">
+                <span className="break-all font-medium text-sm">{editingTitle}</span>
+                {editingPhase !== "" ? (
+                  <Badge variant="secondary" className="font-normal text-[10px]">
+                    {editingPhase}
+                  </Badge>
+                ) : null}
+                {editingCode !== "" ? (
+                  <code className="font-mono text-xs text-muted-foreground">{editingCode}</code>
+                ) : null}
+                <code className="font-mono text-[11px] text-muted-foreground">{editingNode.id}</code>
+                {editingRevoked ? (
+                  <Badge
+                    variant="outline"
+                    className="border-amber-500/50 bg-amber-500/10 font-normal text-[10px] text-amber-700 dark:text-amber-300"
+                  >
+                    {t("vulnhubProjectsPanel.projects.revokedBadge")}
+                  </Badge>
+                ) : null}
+              </div>
+
+              {editingRevoked ? (
+                <p className="flex items-start gap-1.5 rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-amber-900 text-xs leading-relaxed dark:text-amber-100">
+                  <ShieldAlertIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                  <span>{t("vulnhubProjectsPanel.projects.revokedNote")}</span>
+                </p>
+              ) : null}
+
+              <form
+                noValidate
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void (async () => {
+                    const ok = await saveProjectRule(editingProjectId);
+                    if (ok) setEditRuleProjectId(null);
+                  })();
+                }}
+                className="space-y-4 rounded-lg border bg-muted/20 p-4"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="font-medium text-sm">{t("vulnhubProjectsPanel.rules.title")}</p>
+                  {editingDirty ? (
+                    <span className="inline-flex items-center gap-1 text-amber-700 text-[11px] dark:text-amber-300">
+                      <span className="size-1.5 rounded-full bg-amber-500" aria-hidden="true" />
+                      {t("vulnhubProjectsPanel.rules.unsaved")}
+                    </span>
+                  ) : null}
+                </div>
+
+                <RuleSwitchRow
+                  id={`vulnhub-rule-auto-${editingProjectId}`}
+                  label={t("vulnhubProjectsPanel.rules.autoSubmit.label")}
+                  description={t("vulnhubProjectsPanel.rules.autoSubmit.help")}
+                  checked={editingDraft.autoSubmit}
+                  disabled={editingInputsDisabled}
+                  onCheckedChange={(checked) => updateRuleDraft(editingProjectId, { autoSubmit: checked })}
+                />
+
+                <RuleSwitchRow
+                  id={`vulnhub-rule-bulk-${editingProjectId}`}
+                  label={t("vulnhubProjectsPanel.rules.bulkAsync.label")}
+                  description={t("vulnhubProjectsPanel.rules.bulkAsync.help")}
+                  checked={editingDraft.bulkAsync}
+                  disabled={editingInputsDisabled}
+                  onCheckedChange={(checked) => updateRuleDraft(editingProjectId, { bulkAsync: checked })}
+                />
+
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-end justify-between gap-2">
+                    <div className="min-w-0 space-y-1">
+                      <Label
+                        htmlFor={`vulnhub-rule-timeout-${editingProjectId}`}
+                        className="font-medium text-xs leading-snug"
+                      >
+                        {t("vulnhubProjectsPanel.rules.timeout.label")}
+                      </Label>
+                      <div className="flex items-center gap-1.5">
+                        <Input
+                          id={`vulnhub-rule-timeout-${editingProjectId}`}
+                          type="number"
+                          inputMode="numeric"
+                          min={MIN_TIMEOUT_SECONDS}
+                          max={MAX_TIMEOUT_SECONDS}
+                          step={1}
+                          value={editingDraft.timeoutSeconds}
+                          onChange={(event) =>
+                            updateRuleDraft(editingProjectId, { timeoutSeconds: event.target.value })
+                          }
+                          disabled={editingInputsDisabled}
+                          aria-invalid={editingTimeoutInvalid || undefined}
+                          aria-describedby={
+                            editingTimeoutInvalid
+                              ? `vulnhub-rule-timeout-help-${editingProjectId} vulnhub-rule-timeout-error-${editingProjectId}`
+                              : `vulnhub-rule-timeout-help-${editingProjectId}`
+                          }
+                          className="h-8 w-24 text-right tabular-nums"
+                        />
+                        <span className="text-muted-foreground text-xs">
+                          {t("vulnhubProjectsPanel.rules.timeout.unit")}
+                        </span>
+                      </div>
+                    </div>
+                    <Button type="submit" size="sm" variant="outline" disabled={editingSaveDisabled} className="shrink-0">
+                      {editingSaving ? (
+                        <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <SaveIcon className="size-3.5" aria-hidden="true" />
+                      )}
+                      {editingSaving
+                        ? t("vulnhubProjectsPanel.rules.saving")
+                        : t("vulnhubProjectsPanel.rules.save")}
+                    </Button>
+                  </div>
+                  <p
+                    id={`vulnhub-rule-timeout-help-${editingProjectId}`}
+                    className="text-muted-foreground text-[11px] leading-relaxed"
+                  >
+                    {t("vulnhubProjectsPanel.rules.timeout.help")}
+                  </p>
+                  {editingTimeoutInvalid ? (
+                    <p
+                      id={`vulnhub-rule-timeout-error-${editingProjectId}`}
+                      role="alert"
+                      className="text-destructive text-xs leading-relaxed"
+                    >
+                      {t("vulnhubProjectsPanel.validation.timeout")}
+                    </p>
+                  ) : null}
+                </div>
+
+                {editingError ? (
+                  <p
+                    role="alert"
+                    className="break-words rounded-md border border-destructive/30 bg-destructive/5 px-2 py-1.5 text-destructive text-xs leading-relaxed"
+                  >
+                    {editingError}
+                  </p>
+                ) : null}
+              </form>
+
+              <p className="text-muted-foreground text-xs leading-relaxed">
+                {t("vulnhubProjectsPanel.rules.defaultsHint")}
+              </p>
+            </>
+          )}
+        </CardContent>
+      </Card>
+    );
+  }
 
   const retryLabel = t("vulnhubProjectsPanel.retry");
 
@@ -1278,123 +1499,42 @@ export function VulnhubProjectsPanel({
                             ) : null}
 
                             {!node.revoked && projectSyncLoaded ? (
-                              <form
-                                noValidate
-                                onSubmit={(event) => {
-                                  event.preventDefault();
-                                  void saveProjectRule(node.id);
-                                }}
+                              <div
+                                className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/20 px-3 py-2.5"
                                 onClick={(event) => event.stopPropagation()}
-                                className="mt-3 space-y-2.5 rounded-lg border bg-muted/20 p-3"
                               >
-                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                  <p className="font-medium text-xs">{t("vulnhubProjectsPanel.rules.title")}</p>
-                                  {ruleDirty ? (
-                                    <span className="inline-flex items-center gap-1 text-amber-700 text-[11px] dark:text-amber-300">
-                                      <span className="size-1.5 rounded-full bg-amber-500" aria-hidden="true" />
-                                      {t("vulnhubProjectsPanel.rules.unsaved")}
-                                    </span>
-                                  ) : null}
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <Badge variant="outline" className="font-normal text-[11px]">
+                                    {t("vulnhubProjectsPanel.rules.autoSummary", {
+                                      value: savedRule.auto_submit
+                                        ? t("vulnhubProjectsPanel.rules.on")
+                                        : t("vulnhubProjectsPanel.rules.off"),
+                                    })}
+                                  </Badge>
+                                  <Badge variant="outline" className="font-normal text-[11px]">
+                                    {t("vulnhubProjectsPanel.rules.bulkSummary", {
+                                      value: savedRule.bulk_async
+                                        ? t("vulnhubProjectsPanel.rules.on")
+                                        : t("vulnhubProjectsPanel.rules.off"),
+                                    })}
+                                  </Badge>
+                                  <Badge variant="outline" className="font-normal text-[11px]">
+                                    {t("vulnhubProjectsPanel.rules.timeoutSummary", {
+                                      value: savedRule.timeout_seconds,
+                                    })}
+                                  </Badge>
                                 </div>
-
-                                <RuleSwitchRow
-                                  id={`vulnhub-rule-auto-${node.id}`}
-                                  label={t("vulnhubProjectsPanel.rules.autoSubmit.label")}
-                                  description={t("vulnhubProjectsPanel.rules.autoSubmit.help")}
-                                  checked={currentDraft.autoSubmit}
-                                  disabled={ruleInputsDisabled}
-                                  onCheckedChange={(checked) => updateRuleDraft(node.id, { autoSubmit: checked })}
-                                />
-
-                                <RuleSwitchRow
-                                  id={`vulnhub-rule-bulk-${node.id}`}
-                                  label={t("vulnhubProjectsPanel.rules.bulkAsync.label")}
-                                  description={t("vulnhubProjectsPanel.rules.bulkAsync.help")}
-                                  checked={currentDraft.bulkAsync}
-                                  disabled={ruleInputsDisabled}
-                                  onCheckedChange={(checked) => updateRuleDraft(node.id, { bulkAsync: checked })}
-                                />
-
-                                <div className="space-y-1.5">
-                                  <div className="flex flex-wrap items-end justify-between gap-2">
-                                    <div className="min-w-0 space-y-1">
-                                      <Label
-                                        htmlFor={`vulnhub-rule-timeout-${node.id}`}
-                                        className="font-medium text-xs leading-snug"
-                                      >
-                                        {t("vulnhubProjectsPanel.rules.timeout.label")}
-                                      </Label>
-                                      <div className="flex items-center gap-1.5">
-                                        <Input
-                                          id={`vulnhub-rule-timeout-${node.id}`}
-                                          type="number"
-                                          inputMode="numeric"
-                                          min={MIN_TIMEOUT_SECONDS}
-                                          max={MAX_TIMEOUT_SECONDS}
-                                          step={1}
-                                          value={currentDraft.timeoutSeconds}
-                                          onChange={(event) =>
-                                            updateRuleDraft(node.id, {
-                                              timeoutSeconds: event.target.value,
-                                            })
-                                          }
-                                          disabled={ruleInputsDisabled}
-                                          aria-invalid={timeoutInvalid || undefined}
-                                          aria-describedby={
-                                            timeoutInvalid
-                                              ? `vulnhub-rule-timeout-help-${node.id} vulnhub-rule-timeout-error-${node.id}`
-                                              : `vulnhub-rule-timeout-help-${node.id}`
-                                          }
-                                          className="h-8 w-24 text-right tabular-nums"
-                                        />
-                                        <span className="text-muted-foreground text-xs">
-                                          {t("vulnhubProjectsPanel.rules.timeout.unit")}
-                                        </span>
-                                      </div>
-                                    </div>
-                                    <Button
-                                      type="submit"
-                                      size="sm"
-                                      variant="outline"
-                                      disabled={saveDisabled}
-                                      className="shrink-0"
-                                    >
-                                      {ruleSaving ? (
-                                        <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
-                                      ) : (
-                                        <SaveIcon className="size-3.5" aria-hidden="true" />
-                                      )}
-                                      {ruleSaving
-                                        ? t("vulnhubProjectsPanel.rules.saving")
-                                        : t("vulnhubProjectsPanel.rules.save")}
-                                    </Button>
-                                  </div>
-                                  <p
-                                    id={`vulnhub-rule-timeout-help-${node.id}`}
-                                    className="text-muted-foreground text-[11px] leading-relaxed"
-                                  >
-                                    {t("vulnhubProjectsPanel.rules.timeout.help")}
-                                  </p>
-                                  {timeoutInvalid ? (
-                                    <p
-                                      id={`vulnhub-rule-timeout-error-${node.id}`}
-                                      role="alert"
-                                      className="text-destructive text-xs leading-relaxed"
-                                    >
-                                      {t("vulnhubProjectsPanel.validation.timeout")}
-                                    </p>
-                                  ) : null}
-                                </div>
-
-                                {ruleError ? (
-                                  <p
-                                    role="alert"
-                                    className="break-words rounded-md border border-destructive/30 bg-destructive/5 px-2 py-1.5 text-destructive text-xs leading-relaxed"
-                                  >
-                                    {ruleError}
-                                  </p>
-                                ) : null}
-                              </form>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  className="shrink-0"
+                                  onClick={() => setEditRuleProjectId(node.id)}
+                                >
+                                  <PencilIcon className="size-3.5" aria-hidden="true" />
+                                  {t("vulnhubProjectsPanel.rules.edit")}
+                                </Button>
+                              </div>
                             ) : null}
 
                             {!node.revoked && !projectSyncLoaded ? (
