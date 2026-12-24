@@ -145,6 +145,7 @@ test("migrated pages reference existing keys and contain no hardcoded Chinese di
     "app/(main)/system/settings/_components/update-card.tsx",
     "app/(main)/system/settings/_components/vulnhub-card.tsx",
     "app/(main)/function/vulnhub/page.tsx",
+    "app/(main)/function/vulnhub/_components/vulnhub-projects-panel.tsx",
     "components/vulnhub-submit-dialog.tsx",
     "components/vulnhub-finding-state-dialog.tsx",
     "app/(main)/_components/egress-ip-banner.tsx",

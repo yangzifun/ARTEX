@@ -141,6 +141,7 @@ import type {
   VulnhubStatus,
   VulnhubSubmissionList,
   VulnhubSubmitResult,
+  VulnhubTaskProjects,
   VulnhubTestResult,
   WorkspaceFile,
   WorkspaceListing,
@@ -1438,6 +1439,17 @@ export const api = {
     get<VulnhubJobResult>(
       `/vulnhub/jobs/${encodeURIComponent(jobId)}${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ""}`,
     ),
+  /** Local per-task sync project mapping (empty project = use default). */
+  vulnhubTaskProjects: () =>
+    get<VulnhubTaskProjects>("/vulnhub/task-projects").then((r) => ({
+      ...r,
+      task_projects: r?.task_projects && typeof r.task_projects === "object" ? r.task_projects : {},
+    })),
+  saveVulnhubTaskProject: (taskId: string, projectId: string) =>
+    put<VulnhubTaskProjects>(`/vulnhub/task-projects/${encodeURIComponent(taskId)}`, { projectId }).then((r) => ({
+      ...r,
+      task_projects: r?.task_projects && typeof r.task_projects === "object" ? r.task_projects : {},
+    })),
 
   // ---- MCP 服务端（ARTEX 对外暴露的 /mcp）：开关、访问令牌、调用审计 ----
   mcpServerSettings: () => get<McpServerSettings>("/mcp-server/settings"),

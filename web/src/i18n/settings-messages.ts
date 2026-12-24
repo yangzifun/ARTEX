@@ -1231,4 +1231,10 @@ export const settingsMessages = {
   "settings.vulnhub.unsaved": ["有未保存的修改", "Unsaved changes"],
   "settings.vulnhub.allSaved": ["所有修改已保存", "All changes saved"],
   "settings.vulnhub.savedNeedsRestart": ["已保存，等待重启生效", "Saved; waiting for restart"],
+  "settings.vulnhub.moved.title": ["项目授权与默认提交已移至「峰巢同步」", "Project authorization and default submission moved to VulnHub Sync"],
+  "settings.vulnhub.moved.description": [
+    "请到 功能 → 峰巢同步 的「项目与任务」中维护授权项目、默认提交项目、提交/范围开关，并为任务指定同步项目；本页仅保留连接与密钥设置。",
+    "Manage authorized projects, default submission project, submission/scope switches and per-task sync projects under Features → VulnHub Sync → Projects & tasks. This page keeps connection and key settings only.",
+  ],
+  "settings.vulnhub.moved.action": ["前往峰巢同步", "Open VulnHub Sync"],
 } satisfies Record<string, readonly [string, string]>;

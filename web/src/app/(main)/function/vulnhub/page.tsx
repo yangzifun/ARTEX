@@ -11,6 +11,7 @@ import {
   EyeIcon,
   HistoryIcon,
   InfoIcon,
+  ListChecksIcon,
   RefreshCwIcon,
   SendIcon,
   Settings2Icon,
@@ -34,10 +35,13 @@ import { api } from "@/lib/api";
 import type { Finding, Severity, VulnhubStatus, VulnhubSubmission } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-type SyncTab = "submitted" | "records";
+import { VulnhubProjectsPanel } from "./_components/vulnhub-projects-panel";
+
+type SyncTab = "submitted" | "records" | "projects";
 
 const SUBMITTED_TAB: SyncTab = "submitted";
 const RECORDS_TAB: SyncTab = "records";
+const PROJECTS_TAB: SyncTab = "projects";
 const SUBMISSION_LIMIT = 500;
 const EMPTY_VALUE = "—";
 
@@ -213,6 +217,16 @@ export default function VulnhubSyncPage() {
     };
   }, [load]);
 
+  React.useEffect(() => {
+    if (window.location.hash !== "#projects") return;
+    setTab(PROJECTS_TAB);
+    // The panel mounts only after the tab switch; scroll once it exists.
+    const timer = window.setTimeout(() => {
+      document.getElementById("projects")?.scrollIntoView({ block: "start" });
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, []);
+
   const submitted = React.useMemo(
     () => submissions.filter((sub) => (sub.platform_vuln_id ?? "").trim() !== ""),
     [submissions],
@@ -366,9 +380,15 @@ export default function VulnhubSyncPage() {
               {submissions.length}
             </Badge>
           </TabsTrigger>
+          <TabsTrigger value={PROJECTS_TAB}>
+            <ListChecksIcon aria-hidden="true" />
+            {t("vulnhubSync.tabs.projects")}
+          </TabsTrigger>
         </TabsList>
 
-        {tab === SUBMITTED_TAB ? (
+        {tab === PROJECTS_TAB ? (
+          <VulnhubProjectsPanel />
+        ) : tab === SUBMITTED_TAB ? (
           <Card className="gap-0 overflow-hidden py-0">
             <CardHeader className="border-b px-4 py-3 lg:px-6">
               <div className="flex flex-wrap items-center justify-between gap-2">

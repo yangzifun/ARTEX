@@ -61,6 +61,7 @@ import type {
   Severity,
   VulnhubStatus,
   VulnhubSubmission,
+  VulnhubTaskProjects,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -213,6 +214,8 @@ export default function FindingsPage() {
   const [activeRetests, setActiveRetests] = React.useState<Record<string, ActiveFindingRetest>>({});
   const [vulnhubStatus, setVulnhubStatus] = React.useState<VulnhubStatus | null>(null);
   const [vulnhubSubmissionMap, setVulnhubSubmissionMap] = React.useState<Record<string, VulnhubSubmission>>({});
+  const [vulnhubTaskProjectMap, setVulnhubTaskProjectMap] = React.useState<Record<string, string>>({});
+  const [vulnhubInitialProjectId, setVulnhubInitialProjectId] = React.useState("");
   const [vulnhubSubmitFindings, setVulnhubSubmitFindings] = React.useState<Finding[] | null>(null);
   const [vulnhubStateFinding, setVulnhubStateFinding] = React.useState<Finding | null>(null);
   const activeRetestFingerprint = Object.values(activeRetests)
@@ -377,6 +380,15 @@ export default function FindingsPage() {
     }
   }, []);
 
+  const refreshVulnhubTaskProjects = React.useCallback(async () => {
+    try {
+      const result: VulnhubTaskProjects = await api.vulnhubTaskProjects();
+      setVulnhubTaskProjectMap(result.task_projects ?? {});
+    } catch {
+      // Task-level sync projects are optional; keep the default fallback.
+    }
+  }, []);
+
   const refreshVulnhubAfterSubmit = React.useCallback(() => {
     void refreshVulnhubSubmissions();
     void refreshVulnhubStatus();
@@ -385,15 +397,26 @@ export default function FindingsPage() {
   React.useEffect(() => {
     void refreshVulnhubStatus();
     void refreshVulnhubSubmissions();
-  }, [refreshVulnhubStatus, refreshVulnhubSubmissions]);
+    void refreshVulnhubTaskProjects();
+  }, [refreshVulnhubStatus, refreshVulnhubSubmissions, refreshVulnhubTaskProjects]);
+
+  const taskProjectForFinding = React.useCallback(
+    (finding: Finding | null | undefined): string => {
+      const taskId = finding?.task_id;
+      if (taskId === undefined || taskId === null) return "";
+      return (vulnhubTaskProjectMap[String(taskId)] ?? "").trim();
+    },
+    [vulnhubTaskProjectMap],
+  );
 
   const openVulnhubAction = React.useCallback(
     (finding: Finding) => {
       if (!finding.finding_id) return;
+      setVulnhubInitialProjectId(taskProjectForFinding(finding));
       if (vulnhubSubmissionMap[finding.finding_id]) setVulnhubStateFinding(finding);
       else setVulnhubSubmitFindings([finding]);
     },
-    [vulnhubSubmissionMap],
+    [vulnhubSubmissionMap, taskProjectForFinding],
   );
 
   const openVulnhubSubmitForSelected = React.useCallback(() => {
@@ -410,8 +433,15 @@ export default function FindingsPage() {
     for (const id of selectedIds) {
       selected.push(known.get(id) ?? minimalVulnhubFinding(id));
     }
-    if (selected.length > 0) setVulnhubSubmitFindings(selected);
-  }, [flat.items, groupFindings, selectedIds]);
+    if (selected.length > 0) {
+      // Only preselect a task project when every selected finding belongs to a
+      // task with the same non-empty mapping; otherwise fall back to the default.
+      const projects = selected.map((finding) => taskProjectForFinding(finding));
+      const shared = projects.length > 0 && projects[0] !== "" && projects.every((p) => p === projects[0]);
+      setVulnhubInitialProjectId(shared ? projects[0] : "");
+      setVulnhubSubmitFindings(selected);
+    }
+  }, [flat.items, groupFindings, selectedIds, taskProjectForFinding]);
 
   const vulnhubUnconfigured = vulnhubStatus !== null && !vulnhubStatus.configured;
 
@@ -1525,9 +1555,13 @@ export default function FindingsPage() {
         <VulnhubSubmitDialog
           open
           onOpenChange={(open) => {
-            if (!open) setVulnhubSubmitFindings(null);
+            if (!open) {
+              setVulnhubSubmitFindings(null);
+              setVulnhubInitialProjectId("");
+            }
           }}
           findings={vulnhubSubmitFindings}
+          initialProjectId={vulnhubInitialProjectId || undefined}
           onSubmitted={refreshVulnhubAfterSubmit}
         />
       ) : null}
@@ -1542,7 +1576,10 @@ export default function FindingsPage() {
           onResubmit={() => {
             const target = vulnhubStateFinding;
             setVulnhubStateFinding(null);
-            if (target) setVulnhubSubmitFindings([target]);
+            if (target) {
+              setVulnhubInitialProjectId(taskProjectForFinding(target));
+              setVulnhubSubmitFindings([target]);
+            }
           }}
         />
       ) : null}

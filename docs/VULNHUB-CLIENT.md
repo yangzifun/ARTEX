@@ -513,3 +513,21 @@ ARTEX 控制台 **系统配置** 左侧目录新增独立子页面 **峰巢对�
 - **Findings 提交能力（v7 保留）**：行内峰巢按钮（未提交→提交，已有→查看状态）、名称列状态徽标、勾选「提交峰巢」（逐条 / bulk-async，默认由 `bulk_async` 决定）、`VulnhubSubmitDialog` 与 `VulnhubFindingStateDialog` 保留；`api` 保留 `vulnhubSubmissions / vulnhubFindingState / submitFindingToVulnhub / bulkVulnhubSubmit / vulnhubJob`。
 - **后端边界**：历史已存在的峰巢只读路由（vulns/chains/retest/tickets/evidences 等，SDK 与 HTTP）**未在 v8 删除**，但控制台/前端 API 已无入口；`GET /api/vulnhub/submissions` 保留（本地读取）。如要求服务端也下线，需另行删除对应路由与 parity 测试/文档。
 - **验证**：`npx tsc --noEmit` 0；`i18n.test.cjs` 14/14（Sync 页已纳入 migrated list，已删除页面条目已移除）；`NEXT_EXPORT=1 npx next build` 0。
+
+### 15.9 项目授权/默认提交迁入峰巢同步 + 任务级同步项目（v0.3.43-vulnhub.9）
+
+- **设置页**（`系统设置 → 峰巢对接`）：移除「项目授权」与「默认项目与提交行为」两块；仅保留连接（地址/服务密钥/实例标签）、状态/心跳/范围、测试连接、熔断恢复，以及「已移至峰巢同步」提示 + `/function/vulnhub#projects` 链接。保存只发 `base_url / api_key / instance_id / restart`（省略其余字段，后端保留现值），不会覆盖同步页刚保存的项目/策略。
+- **峰巢同步新增 Tab「项目与任务」**（`VulnhubProjectsPanel`，`id="projects"`，`/function/vulnhub#projects` 直达）：
+  - **项目授权**：`api.vulnhubProjects()` 列当前密钥已授权项目（含已保存但列表缺失的 fallback 项）；勾选保存到 `project_ids`；默认项目必须 ∈ 已选集合；全选/清空；未选默认时清空。
+  - **默认提交行为**：默认项目、`auto_submit`、`block_new_in_retest`、`bulk_async`、`scope_guard`、`timeout_seconds`（1–300）；保存 `PUT /api/vulnhub/settings` 只发这些策略字段 + `restart`；需要重启时出横幅并可「保存并重启」（轮询 `/api/health` + settings，2s/≤60s）。
+  - **任务同步项目**：`api.tasks()` 列任务；每行 Select「使用默认项目」或某个已保存授权项目；变更即 `PUT /api/vulnhub/task-projects/{taskId}`（body `{projectId}`，空串清除）；**多个任务可以同时使用同一项目**；未指定任务用默认项目，任务项目优先；失败回滚并 toast。
+- **持久化**（无 schema 迁移）：`settings` 表 key `vulnhub_task_projects`，值为 JSON `{"<taskID>":"<projectID>"}`；仅当 projectID 仍在有效 `project_ids` 时才生效/返回；task 删除后残留条目无害（保存同任务/清空可清理）。
+- **HTTP API**：
+  - `GET /api/vulnhub/task-projects` → `{ok:true, task_projects:{...}, project_ids:[...], default_project_id}`（按授权过滤）。
+  - `PUT /api/vulnhub/task-projects/{taskId}` body `{projectId}` → `{ok:true, task_id, project_id, task_projects, project_ids, default_project_id}`；`TASK_NOT_FOUND` 404；`PROJECT_NOT_AUTHORIZED` 400（project 不在 `project_ids`）。
+- **任务项目生效点**：
+  - 单条 `POST /api/exploration/findings/{id}/vulnhub/submit`：请求未带 `projectId` 时取 finding 所属任务的项目（`vulnhubTaskProjectForFinding`），仍无则默认项目。
+  - 自动提交 `kickVulnhubAuto`：任务项目优先于默认项目（不支持按任务项目拉 scope；scope 仍为授权项目合集）。
+  - `POST /api/vulnhub/vulns/bulk-async`：未显式 `projectId` 且全部 finding 属于同一任务且有同一任务项目时使用之；混任务/有未映射任务回退默认项目。
+  - Findings 页单条/批量提交 Dialog 预选 `initialProjectId`：单条取任务项目；多选仅当全部相同任务项目；否则默认。
+- **验证**：`go build ./...`；`go test ./server -run 'VulnhubTaskProjects|Vulnhub' -count=1`；`go test ./server -run 'VulnhubTaskProjects'`（多任务共享同项目过滤）；`npx tsc --noEmit` 0；i18n 14/14；`NEXT_EXPORT=1 npx next build` 0；`screen-pages` PASS。

@@ -134,6 +134,13 @@ func (s *Server) handleVulnhubBulkSubmit(w http.ResponseWriter, r *http.Request,
 		writeVulnhubBulkError(w, derr)
 		return
 	}
+	// If every selected finding's task maps to the same sync project and the
+	// caller omitted projectId, use that task project instead of the default.
+	if strings.TrimSpace(req.ProjectID) == "" {
+		if taskProject := s.vulnhubSharedTaskProjectForFindings(r.Context(), req.FindingIDs); taskProject != "" {
+			req.ProjectID = taskProject
+		}
+	}
 	svc, ok := vulnhubBulkServiceOrUnavailable(w, newSvc)
 	if !ok {
 		return

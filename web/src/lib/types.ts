@@ -2259,17 +2259,17 @@ export interface VulnhubSettings {
  * fields keep the file value); the card always sends the full replace payload.
  */
 export interface VulnhubSettingsUpdate {
-  base_url: string;
+  base_url?: string;
   /** Omit or leave blank to keep the saved key; only send a value when rotating. */
   api_key?: string;
-  project_ids: string[];
-  default_project_id: string;
-  instance_id: string;
-  auto_submit: boolean;
-  block_new_in_retest: boolean;
-  bulk_async: boolean;
-  scope_guard: boolean;
-  timeout_seconds: number;
+  project_ids?: string[];
+  default_project_id?: string;
+  instance_id?: string;
+  auto_submit?: boolean;
+  block_new_in_retest?: boolean;
+  bulk_async?: boolean;
+  scope_guard?: boolean;
+  timeout_seconds?: number;
   restart?: boolean;
 }
 
@@ -2506,5 +2506,15 @@ export interface VulnhubJobResult {
   job_id?: string;
   jobId?: string;
   status?: string;
+  project_id?: string;
+}
+
+/** Per-task sync project mapping (stored in local settings, not on VulnHub). */
+export interface VulnhubTaskProjects {
+  ok: boolean;
+  task_projects: Record<string, string>;
+  project_ids?: string[];
+  default_project_id?: string;
+  task_id?: string;
   project_id?: string;
 }

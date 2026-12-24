@@ -57,6 +57,20 @@
   - **修复**：`client/vulnhub.Status` 改用 `POST /artex/heartbeat` 并映射为 ARTEX actor（平台 `/auth/me` 仅 JWT，服务密钥恒 401，之前「测试连接」会 502）；`restart_required` 对 base_url 做归一化比较（保存未改动的设置不再误报需重启）。
 - **测试/构建**：`client/vulnhub` 全绿（含 ListProjects 6 项）；`server -run 'Vulnhub|SelfUpdateDisabled|...'` 全绿（含 settings 16 项：round-trip/掩码/未知键保留/0600/验证/重启语义/项目分页）；`i18n.test.cjs` 14/14；`npx tsc --noEmit` 0；`NEXT_EXPORT=1 npx next build` 0（36 静态页）；`go build ./...`、`go vet` 0。注：`npm run test:i18n` 仍有一个干净基线可复现的既有 `screen-pages` intelligence 用例失败（与本次无关）。
 
+### 项目授权/默认提交迁入峰巢同步 + 任务级同步项目（v0.3.43-vulnhub.9，2026-12-24）
+
+- **设置页精简**：`系统设置 → 峰巢对接` 移除「项目授权」「默认项目与提交行为」两块，仅保留连接/密钥/实例与状态、测试、熔断恢复；保存只发送 `base_url / api_key / instance_id / restart`，不再回写项目授权/默认提交/开关（避免旧设置页覆盖同步页最新配置）；页面给出「前往峰巢同步」链接（`/function/vulnhub#projects`）。
+- **峰巢同步新增「项目与任务」Tab**：`/function/vulnhub` 第三 Tab（`#projects` 锚点直达）：
+  - **项目授权**：勾选授权项目（含已保存但密钥已撤销的 fallback 项）、全选/清空、数量；默认项目必须在授权集合内。
+  - **默认提交行为**：默认项目、自动提交初测、复测期阻断新漏洞、bulk-async、范围守卫、超时（1–300s）；保存走 `PUT /api/vulnhub/settings` 仅发送策略字段；需要重启时提示并可「保存并重启」（轮询 health + settings，≤60s）。
+  - **任务同步项目**：列出任务，为每个任务选择「使用默认项目」或某个已保存的授权项目；**多个任务可同时指定同一个项目**；逐任务即时保存（`PUT /api/vulnhub/task-projects/{taskId}`），失败回滚；未指定任务用默认项目；任务项目优先于默认项目。
+- **任务级同步项目落库与生效**（无需 schema 迁移）：本地 `settings.vulnhub_task_projects` 存 `{taskID: projectID}`；新增 `GET /api/vulnhub/task-projects` / `PUT /api/vulnhub/task-projects/{taskId}`（校验 task 存在、项目属于已授权 `project_ids`；未授权映射自动过滤）。
+  - `POST /api/exploration/findings/{id}/vulnhub/submit` 未显式 `projectId` 时使用 finding 所属任务的项目；`autoSubmit` 亦优先任务项目；bulk-async 未显式 `projectId` 且全部所选 finding 属于同一任务项目时使用该任务项目，否则用默认项目。
+  - Findings 页单条提交/批量提交预选：任务项目优先（多选需全部同一任务项目），否则默认项目；`VulnhubSubmitDialog` 既有 `initialProjectId` 生效。
+  - Go 新增 `server/vulnhub_task_projects.go` + `vulnhub_task_projects_test.go`（验证多任务共享同一项目、未授权过滤）；任务必须已存在（`TASK_NOT_FOUND` 404），未授权项目 `PROJECT_NOT_AUTHORIZED` 400。
+- 文档：`docs/VULNHUB-CLIENT.md §15.9`；设置 i18n 增加迁移提示；同步页 i18n 新增 `vulnhubProjectsPanel.*`（117 zh/en keys）。
+- 验证：`go build ./...`、`go test ./server -run 'VulnhubTaskProjects|Vulnhub'` PASS；`npx tsc --noEmit` 0；`i18n.test.cjs` 14/14；`NEXT_EXPORT=1 npx next build` 0；`screen-pages` all-main-pages PASS。
+
 ### 仅保留「发现漏洞 → 提交漏洞」：移除峰巢拉取，新增峰巢同步页（v0.3.43-vulnhub.8，2026-12-24）
 
 - **用户最终口径**：ARTEX 与峰巢的交互**仅包含发现漏洞、提交漏洞**；**不提供从峰巢获取漏洞的功能，不提供获取攻击链路的功能**；「峰巢同步」页只展示提交到峰巢的漏洞与提交记录。

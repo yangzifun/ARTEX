@@ -11,6 +11,7 @@ import { settingsRuntimeMessages } from "./settings-runtime-messages";
 import { taskMessages } from "./task-messages";
 import { termsMessages } from "./terms";
 import { vulnhubActionMessages } from "./vulnhub-action-messages";
+import { vulnhubProjectsMessages } from "./vulnhub-projects-messages";
 import { vulnhubSyncMessages } from "./vulnhub-sync-messages";
 
 // Keep both languages together so each product message has an explicit translation.
@@ -28,6 +29,7 @@ export const messages = {
   ...settingsMessages,
   ...settingsRuntimeMessages,
   ...vulnhubActionMessages,
+  ...vulnhubProjectsMessages,
   ...vulnhubSyncMessages,
   "common.cancel": ["取消", "Cancel"],
   "common.retry": ["重试", "Retry"],
