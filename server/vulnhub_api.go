@@ -38,6 +38,8 @@ func (s *Server) registerVulnhub(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/vulnhub/projects", s.vulnhubProjects)
 	mux.HandleFunc("GET /api/vulnhub/task-projects", s.vulnhubTaskProjectsGet)
 	mux.HandleFunc("PUT /api/vulnhub/task-projects/{taskId}", s.vulnhubTaskProjectPut)
+	mux.HandleFunc("GET /api/vulnhub/project-sync", s.vulnhubProjectSyncGet)
+	mux.HandleFunc("PUT /api/vulnhub/project-sync/{projectId}", s.vulnhubProjectSyncPut)
 	// TSF-parity workbench routes: tickets/callback, chains, evidences, bulk/pull.
 	s.registerVulnhubTickets(mux)
 	s.registerVulnhubChains(mux)
@@ -81,7 +83,8 @@ func (s *Server) vulnhubSubmitFinding(w http.ResponseWriter, r *http.Request) {
 	} else if strings.TrimSpace(req.ProjectID) == "" {
 		req.ProjectID = s.vulnhubTaskProjectForFinding(r.Context(), id)
 	}
-	sub, err := s.newVulnhubSubmitter()
+	projectSyncRule := s.vulnhubProjectSyncRuleFor(r.Context(), req.ProjectID)
+	sub, err := s.newVulnhubSubmitterWithTimeout(projectSyncRule.TimeoutSeconds)
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
 			"error": err.Error(), "code": "VULNHUB_NOT_CONFIGURED",

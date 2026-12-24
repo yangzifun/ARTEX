@@ -583,3 +583,23 @@ ARTEX 控制台 **系统配置** 左侧目录新增独立子页面 **峰巢对�
 - **原因**：默认项目删除后，`vulnhub-card.tsx` 的 `runTest` 仍以 `settings.default_project_id || savedProjectIds[0]` 作为 `projectId` 发送；首个保存项目 `cmxum8g5o002mmnpdsem42opx` 已被峰巢解除密钥授权，`GET /projects/{id}` 返回 `ARTEX_PROJECT_DENIED`。连接/心跳本身正常，不是密钥失效或接口不可用。
 - **修复**：`runTest` 改为 `api.testVulnhub()`（不传 projectId）；后端 `/api/vulnhub/test` 在未指定项目时查询当前授权项目列表并选第一个（v12 已实现）。当前授权 `PJ-000022 / cmxfi4q4100rdmnb8ohl75snk` → 测试连接 200，返回 actor 与 project。若显式传未授权项目仍按平台返回 403。
 - **验证**：`tsc` 0；i18n 14/14；Next build 0；205 部署 v13；`POST /api/vulnhub/test {}` 200；设置页测试连接不再报 403。
+
+### 15.14 「同步规则」：任务—项目连线 + 每项目提交行为（v0.3.43-vulnhub.14）
+
+- **页面重命名/重构**：峰巢同步「项目与任务」→ **「同步规则」**（`VulnhubProjectsPanel` 重写，`id="projects"`；`vulnhubSync.tabs.projects` = 同步规则）。
+- **删除项目授权显示**：
+  - 同步规则面板不再显示项目授权勾选/已保存 fallback 列表/保存重启/全局提交行为/范围守卫；不再读写 `settings.project_ids`（仅后端保留软连接）。
+  - 设置页：删除「项目授权与提交行为已移至峰巢同步」迁移提示块；连接状态卡移除「授权项目 N 个」「项目范围守卫」两项；副标题/描述改为「峰巢连接与密钥」；只保留连接、密钥、实例、心跳、最近成功/尝试、测试连接、配置路径与保存/重启连接设置。
+- **连线**：左列任务、右列峰巢项目（当前授权项目 + 仍有任务连接的已解除授权项目）；SVG Bezier 连线，ResizeObserver/window resize/layout 测量；点击任务再点击项目标题连接/改绑，支持拖拽任务到项目；`PUT /api/vulnhub/task-projects/{taskId}` 立即保存，失败回滚提示；每个任务绑定一个项目、多个任务可连接同一项目。已解除授权项目 amber 标注「授权已解除（暂停推送，绑定保留）」，保留连线与提交规则；未绑定的已保存项目不显示。无任务/无项目各有 empty state；失败有重试。
+- **每项目提交行为**：项目卡片内独立设置：
+  - 自动提交 `auto_submit`（默认 **开**）；批量提交 `bulk_async`（默认 **开**）；请求超时 `timeout_seconds`（默认 **30s**，1–300）。
+  - 删除「复测期间禁止新发现」控件；host config `blockNewInRetest=false`（后端旧配置字段仍在但不再由 UI 开启）。
+  - 每项目「保存规则」/自动保存，`PUT /api/vulnhub/project-sync/{projectId}`；默认合并：`rules[projectId] ?? defaults`，`defaults={auto_submit:true,bulk_async:true,timeout_seconds:30}`；已解除授权项目规则只读并暂停推送。
+- **新 API/存储**：`server/vulnhub_project_sync.go`；settings key `vulnhub_project_sync`（无 schema 迁移）；`GET /api/vulnhub/project-sync` → `{ok,rules,defaults}`；`PUT /api/vulnhub/project-sync/{projectId}` body `{auto_submit,bulk_async,timeout_seconds}`；timeout 1–300 否则 400 `INVALID_TIMEOUT`；项目须在保存/当前授权列表否则 400 `PROJECT_NOT_AUTHORIZED`。
+- **生效**：
+  - autoSubmit 按项目 `auto_submit`（默认 on；**忽略 legacy 全局 `auto_submit`**）；`auto_submit=false` 跳过；每项目 timeout 传给 submitter。
+  - 单条提交按项目 timeout 构造 submitter（`newVulnhubSubmitterWithTimeout`）；授权检查/任务绑定规则不变。
+  - Findings 提交 Dialog 读取 project-sync；默认模式按项目 `bulk_async`（默认批量，可切逐条）；不再由 legacy 全局 `bulk_async` 决定。
+  - `/vulnhub/test` 仍用当前授权第一个项目；`/vulnhub/projects` 仅当前授权。
+- **host config**：`autoSubmit=true`、`bulkAsync=true`、`blockNewInRetest=false`、`timeoutSeconds=30`、`scopeGuard=false`、`defaultProjectId=""`、`projectIds=18` 保留（软连接不删）。
+- **验证**：`go build ./...`；`go test ./server -run 'Vulnhub|ProjectSync' -count=1` PASS；`tsc` 0；i18n 14/14；Next build 0；`screen-pages` PASS；实机见部署记录 §16。

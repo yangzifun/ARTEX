@@ -2518,3 +2518,16 @@ export interface VulnhubTaskProjects {
   task_id?: string;
   project_id?: string;
 }
+
+/** Per-project sync rule (submission behavior). Defaults: auto=true, bulk=true, timeout=30s. */
+export interface VulnhubProjectSyncRule {
+  auto_submit: boolean;
+  bulk_async: boolean;
+  timeout_seconds: number;
+}
+
+export interface VulnhubProjectSyncRules {
+  ok: boolean;
+  rules: Record<string, VulnhubProjectSyncRule>;
+  defaults: VulnhubProjectSyncRule;
+}

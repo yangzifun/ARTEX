@@ -7,19 +7,19 @@ import Link from "next/link";
 import type { TFunction } from "i18next";
 import {
   CableIcon,
-  CheckCircle2Icon,
   CircleAlertIcon,
-  Clock3Icon,
+  FolderKanbanIcon,
   InfoIcon,
   LayersIcon,
+  Link2Icon,
   ListChecksIcon,
   Loader2Icon,
   PlugZapIcon,
   RefreshCwIcon,
-  RotateCcwIcon,
   SaveIcon,
-  ShieldCheckIcon,
+  ShieldAlertIcon,
   TriangleAlertIcon,
+  UnlinkIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -28,54 +28,57 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { localizedError } from "@/i18n/errors";
 import { useLiveTranslation } from "@/i18n/use-live-translation";
 import { api } from "@/lib/api";
-import type {
-  Task,
-  VulnhubProject,
-  VulnhubProjectList,
-  VulnhubSettings,
-  VulnhubSettingsUpdate,
-  VulnhubTaskProjects,
-} from "@/lib/types";
+import type { Task, VulnhubProject, VulnhubProjectSyncRule, VulnhubProjectSyncRules, VulnhubStatus } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const MIN_TIMEOUT_SECONDS = 1;
 const MAX_TIMEOUT_SECONDS = 300;
-const DEFAULT_TIMEOUT_SECONDS = 30;
+const DEFAULT_RULE_FALLBACK: VulnhubProjectSyncRule = {
+  auto_submit: true,
+  bulk_async: true,
+  timeout_seconds: 30,
+};
 
-/** How long to wait for the service to come back after a requested restart. */
-const RESTART_TIMEOUT_MS = 60_000;
-/** Poll interval while the service restarts. */
-const RESTART_POLL_MS = 2_000;
-/** Even if the service already answers, wait this long so a delayed exit cannot fool us. */
-const RESTART_MIN_QUIET_MS = 6_000;
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? React.useLayoutEffect : React.useEffect;
 
-type BusyAction = "save" | "restart" | null;
+type LoadMode = "initial" | "refresh";
 
-interface PolicyFormState {
-  projectIds: string[];
+interface RuleDraft {
   autoSubmit: boolean;
-  blockNewInRetest: boolean;
   bulkAsync: boolean;
   timeoutSeconds: string;
 }
 
-const EMPTY_FORM: PolicyFormState = {
-  projectIds: [],
-  autoSubmit: false,
-  blockNewInRetest: true,
-  bulkAsync: false,
-  timeoutSeconds: String(DEFAULT_TIMEOUT_SECONDS),
-};
+interface PendingBind {
+  taskId: string;
+  projectId: string;
+}
+
+interface BoardProjectNode {
+  id: string;
+  /** null means the project is bound by a task but is no longer in the authorized list. */
+  project: VulnhubProject | null;
+  revoked: boolean;
+}
+
+interface Connector {
+  key: string;
+  taskId: string;
+  projectId: string;
+  path: string;
+  startX: number;
+  startY: number;
+  endX: number;
+  endY: number;
+  revoked: boolean;
+}
 
 const PHASE_KEYS: Record<string, string> = {
   not_started: "vulnhubProjectsPanel.phase.notStarted",
@@ -93,57 +96,77 @@ const PHASE_KEYS: Record<string, string> = {
   closed: "vulnhubProjectsPanel.phase.closed",
 };
 
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+function roundCoordinate(value: number): number {
+  return Math.round(value * 100) / 100;
+}
 
-function formFromSettings(settings: VulnhubSettings): PolicyFormState {
-  const ids = Array.isArray(settings.project_ids) ? settings.project_ids : [];
-  const projectIds = Array.from(
-    new Set(ids.map((id) => (typeof id === "string" ? id.trim() : "")).filter((id) => id !== "")),
-  );
-  const timeout = Number(settings.timeout_seconds);
+function normalizeTaskProjectMap(raw: Record<string, string> | null | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!raw || typeof raw !== "object") return out;
+  for (const [taskId, projectId] of Object.entries(raw)) {
+    const key = taskId.trim();
+    const value = typeof projectId === "string" ? projectId.trim() : "";
+    if (key !== "" && value !== "") out[key] = value;
+  }
+  return out;
+}
+
+function normalizeProjectSyncRule(
+  raw: Partial<VulnhubProjectSyncRule> | null | undefined,
+  fallback: VulnhubProjectSyncRule,
+): VulnhubProjectSyncRule {
+  const timeout = Number(raw?.timeout_seconds);
   return {
-    projectIds,
-    autoSubmit: Boolean(settings.auto_submit),
-    blockNewInRetest: settings.block_new_in_retest !== false,
-    bulkAsync: Boolean(settings.bulk_async),
-    timeoutSeconds: String(Number.isFinite(timeout) && timeout > 0 ? timeout : DEFAULT_TIMEOUT_SECONDS),
+    auto_submit: typeof raw?.auto_submit === "boolean" ? raw.auto_submit : fallback.auto_submit,
+    bulk_async: typeof raw?.bulk_async === "boolean" ? raw.bulk_async : fallback.bulk_async,
+    timeout_seconds:
+      Number.isInteger(timeout) && timeout >= MIN_TIMEOUT_SECONDS && timeout <= MAX_TIMEOUT_SECONDS
+        ? timeout
+        : fallback.timeout_seconds,
   };
 }
 
-function sameForm(a: PolicyFormState, b: PolicyFormState): boolean {
-  const aProjects = new Set(a.projectIds);
-  const bProjects = new Set(b.projectIds);
+function normalizeProjectSync(value: VulnhubProjectSyncRules | null | undefined): VulnhubProjectSyncRules {
+  const defaults = normalizeProjectSyncRule(value?.defaults, DEFAULT_RULE_FALLBACK);
+  const rules: Record<string, VulnhubProjectSyncRule> = {};
+  const rawRules = value?.rules && typeof value.rules === "object" ? value.rules : {};
+  for (const [projectId, rule] of Object.entries(rawRules)) {
+    const key = projectId.trim();
+    if (key === "") continue;
+    rules[key] = normalizeProjectSyncRule(rule, defaults);
+  }
+  return { ok: value?.ok !== false, rules, defaults };
+}
+
+function resolveProjectRule(sync: VulnhubProjectSyncRules | null, projectId: string): VulnhubProjectSyncRule {
+  const defaults = sync?.defaults ?? DEFAULT_RULE_FALLBACK;
+  return normalizeProjectSyncRule(sync?.rules[projectId], defaults);
+}
+
+function draftFromRule(rule: VulnhubProjectSyncRule): RuleDraft {
+  return {
+    autoSubmit: rule.auto_submit,
+    bulkAsync: rule.bulk_async,
+    timeoutSeconds: String(rule.timeout_seconds),
+  };
+}
+
+function sameRuleDraft(draft: RuleDraft, saved: VulnhubProjectSyncRule): boolean {
   return (
-    a.autoSubmit === b.autoSubmit &&
-    a.blockNewInRetest === b.blockNewInRetest &&
-    a.bulkAsync === b.bulkAsync &&
-    a.timeoutSeconds.trim() === b.timeoutSeconds.trim() &&
-    aProjects.size === bProjects.size &&
-    [...aProjects].every((id) => bProjects.has(id))
+    draft.autoSubmit === saved.auto_submit &&
+    draft.bulkAsync === saved.bulk_async &&
+    draft.timeoutSeconds.trim() === String(saved.timeout_seconds)
   );
 }
 
-/**
- * Only the project authorization and submission behavior are sent here. The
- * connection settings live on the separate VulnHub integration card and must
- * not be overwritten by a stale panel state.
- */
-function buildPayload(form: PolicyFormState, restart: boolean): VulnhubSettingsUpdate {
-  return {
-    project_ids: [...form.projectIds],
-    // Legacy default-project field, kept only for migration: the default
-    // project was removed from the UI, so every save explicitly clears it and
-    // an unbound task can never fall back to a host-side default.
-    default_project_id: "",
-    auto_submit: form.autoSubmit,
-    block_new_in_retest: form.blockNewInRetest,
-    bulk_async: form.bulkAsync,
-    // Platform keys are submission-only now: /projects/{id}/targets is 403,
-    // so the remote project scope guard is always disabled on save.
-    scope_guard: false,
-    timeout_seconds: Number(form.timeoutSeconds.trim()),
-    restart,
-  };
+function parseTimeoutSeconds(value: string): number | null {
+  const text = value.trim();
+  if (!/^\d+$/.test(text)) return null;
+  const seconds = Number(text);
+  if (!Number.isSafeInteger(seconds) || seconds < MIN_TIMEOUT_SECONDS || seconds > MAX_TIMEOUT_SECONDS) {
+    return null;
+  }
+  return seconds;
 }
 
 function phaseLabel(raw: string, translate: TFunction): string {
@@ -162,7 +185,7 @@ function projectOptionLabel(project: VulnhubProject): string {
 }
 
 function taskDisplayName(task: Task): string {
-  const name = (task.name ?? "").trim();
+  const name = (task.name || "").trim();
   if (name) return name;
   const description = (task.description || "").replace(/\s+/g, " ").trim();
   if (description) return description;
@@ -187,8 +210,8 @@ function formatTimestamp(value: number, locale: string): string {
 }
 
 /**
- * localizedError plus the structured details the VulnHub settings API returns
- * on validation failures (field / missing) and the API error code.
+ * localizedError plus the structured details the VulnHub API returns on
+ * validation failures (field / missing) and the API error code.
  */
 function errorDetail(error: unknown, translate: TFunction): string {
   const message = localizedError(error, translate);
@@ -220,92 +243,81 @@ function errorDetail(error: unknown, translate: TFunction): string {
   return parts.join(" · ");
 }
 
-function SectionHeading({
-  id,
-  icon: Icon,
+function SectionErrorAlert({
   title,
-  description,
+  message,
+  retryLabel,
+  onRetry,
+  retryDisabled,
+  retryBusy,
 }: {
-  id?: string;
-  icon: React.ComponentType<{ className?: string }>;
   title: string;
-  description: string;
+  message: string;
+  retryLabel: string;
+  onRetry: () => void;
+  retryDisabled?: boolean;
+  retryBusy?: boolean;
 }) {
   return (
-    <div className="flex items-start gap-2.5">
-      <span
-        className="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-md border bg-muted/60 text-muted-foreground"
-        aria-hidden="true"
-      >
-        <Icon className="size-3.5" />
-      </span>
-      <div className="min-w-0 space-y-0.5">
-        <h3 id={id} className="font-medium text-sm leading-snug">
-          {title}
-        </h3>
-        <p className="text-muted-foreground text-xs leading-relaxed">{description}</p>
-      </div>
-    </div>
+    <Alert variant="destructive" className="border-destructive/40 bg-destructive/5">
+      <CircleAlertIcon />
+      <AlertTitle>{title}</AlertTitle>
+      <AlertDescription className="space-y-2">
+        <p className="break-all">{message}</p>
+        <Button type="button" variant="outline" size="sm" onClick={onRetry} disabled={retryDisabled}>
+          <RefreshCwIcon className={cn("size-3.5", retryBusy && "animate-spin")} aria-hidden="true" />
+          {retryLabel}
+        </Button>
+      </AlertDescription>
+    </Alert>
   );
 }
 
-function SettingRow({
-  htmlFor,
-  title,
-  badge,
+function RuleSwitchRow({
+  id,
+  label,
   description,
-  descriptionId,
-  error,
-  errorId,
-  control,
+  checked,
+  disabled,
+  onCheckedChange,
 }: {
-  htmlFor?: string;
-  title: React.ReactNode;
-  badge?: React.ReactNode;
-  description?: React.ReactNode;
-  descriptionId?: string;
-  error?: string;
-  errorId?: string;
-  control: React.ReactNode;
+  id: string;
+  label: string;
+  description: string;
+  checked: boolean;
+  disabled: boolean;
+  onCheckedChange: (checked: boolean) => void;
 }) {
   return (
-    <div className="flex flex-col gap-2 py-3.5 first:pt-0 last:pb-0 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
-      <div className="min-w-0 flex-1 space-y-1">
-        <div className="flex flex-wrap items-center gap-2">
-          {htmlFor ? (
-            <Label htmlFor={htmlFor} className="cursor-pointer font-medium text-sm leading-snug">
-              {title}
-            </Label>
-          ) : (
-            <span className="font-medium text-sm leading-snug">{title}</span>
-          )}
-          {badge}
-        </div>
-        {description ? (
-          <p id={descriptionId} className="text-muted-foreground text-xs leading-relaxed">
-            {description}
-          </p>
-        ) : null}
-        {error ? (
-          <p id={errorId} role="alert" className="text-destructive text-xs leading-relaxed">
-            {error}
-          </p>
-        ) : null}
+    <div className="flex items-start justify-between gap-3">
+      <div className="min-w-0 space-y-0.5">
+        <Label htmlFor={id} className="cursor-pointer font-medium text-xs leading-snug">
+          {label}
+        </Label>
+        <p id={`${id}-help`} className="text-muted-foreground text-[11px] leading-relaxed">
+          {description}
+        </p>
       </div>
-      <div className="shrink-0 sm:pt-0.5">{control}</div>
+      <Switch
+        id={id}
+        checked={checked}
+        onCheckedChange={onCheckedChange}
+        disabled={disabled}
+        aria-describedby={`${id}-help`}
+      />
     </div>
   );
 }
 
 /**
- * VulnHub Sync → Projects & tasks.
+ * VulnHub Sync → Sync rules.
  *
- * Owns project authorization, submission behavior and the per-task project
- * binding (each task binds exactly one authorized project; multiple tasks may
- * share the same project, and unbound tasks are never submitted). The
- * connection card keeps the URL / service key only; this panel never sends
- * those fields. Policy edits stay local until Save; a task binding is saved as
- * soon as its select changes.
+ * A two-column connection board: tasks on the left, projects on the right.
+ * Select a task, then click a project (or drag the task onto it) to set its
+ * one project binding. Projects are the currently authorized projects plus any
+ * project still referenced by a saved binding but no longer authorized (shown
+ * amber; sync paused, binding kept). Submission behavior is configured per
+ * project; there is no global policy and no default-project fallback.
  */
 export function VulnhubProjectsPanel({
   id = "projects",
@@ -317,127 +329,119 @@ export function VulnhubProjectsPanel({
 } = {}) {
   const { t, liveT, locale } = useLiveTranslation();
 
-  const [settings, setSettings] = React.useState<VulnhubSettings | null>(null);
-  const [form, setForm] = React.useState<PolicyFormState>(EMPTY_FORM);
-  const [loading, setLoading] = React.useState(true);
-  const [loaded, setLoaded] = React.useState(false);
-  const [refreshing, setRefreshing] = React.useState(false);
-  const [loadError, setLoadError] = React.useState<unknown>(null);
-  const [lastLoadedAt, setLastLoadedAt] = React.useState<number | null>(null);
+  const [status, setStatus] = React.useState<VulnhubStatus | null>(null);
+  const [statusError, setStatusError] = React.useState<unknown>(null);
 
   const [projects, setProjects] = React.useState<VulnhubProject[]>([]);
   const [projectsLoaded, setProjectsLoaded] = React.useState(false);
-  const [projectsLoading, setProjectsLoading] = React.useState(false);
   const [projectsError, setProjectsError] = React.useState<unknown>(null);
 
   const [tasks, setTasks] = React.useState<Task[]>([]);
   const [tasksLoaded, setTasksLoaded] = React.useState(false);
-  const [tasksLoading, setTasksLoading] = React.useState(false);
   const [tasksError, setTasksError] = React.useState<unknown>(null);
 
   const [taskProjects, setTaskProjects] = React.useState<Record<string, string>>({});
-  const [taskProjectsLoaded, setTaskProjectsLoaded] = React.useState(false);
-  const [taskProjectsLoading, setTaskProjectsLoading] = React.useState(false);
   const [taskProjectsError, setTaskProjectsError] = React.useState<unknown>(null);
 
-  /** Optimistic values shown while a row's mapping PUT is in flight. */
-  const [taskDrafts, setTaskDrafts] = React.useState<Record<string, string>>({});
-  const [savingTasks, setSavingTasks] = React.useState<Record<string, boolean>>({});
+  const [projectSync, setProjectSync] = React.useState<VulnhubProjectSyncRules | null>(null);
+  const [projectSyncLoaded, setProjectSyncLoaded] = React.useState(false);
+  const [projectSyncError, setProjectSyncError] = React.useState<unknown>(null);
 
-  const [saving, setSaving] = React.useState<BusyAction>(null);
-  const [restarting, setRestarting] = React.useState(false);
-  const [restartRequired, setRestartRequired] = React.useState(false);
-  const [restartWarning, setRestartWarning] = React.useState(false);
-  const [formError, setFormError] = React.useState<string | null>(null);
+  const [ruleDrafts, setRuleDrafts] = React.useState<Record<string, RuleDraft>>({});
+  const [ruleErrors, setRuleErrors] = React.useState<Record<string, string>>({});
+  const [savingRule, setSavingRule] = React.useState<string | null>(null);
 
+  const [selectedTaskId, setSelectedTaskId] = React.useState<string | null>(null);
+  const [pendingBind, setPendingBind] = React.useState<PendingBind | null>(null);
+  const [draggingTaskId, setDraggingTaskId] = React.useState<string | null>(null);
+  const [dragOverProjectId, setDragOverProjectId] = React.useState<string | null>(null);
+
+  const [loading, setLoading] = React.useState(true);
+  const [loaded, setLoaded] = React.useState(false);
+  const [refreshing, setRefreshing] = React.useState(false);
+  const [lastLoadedAt, setLastLoadedAt] = React.useState<number | null>(null);
+
+  const [connectors, setConnectors] = React.useState<Connector[]>([]);
+  const boardRef = React.useRef<HTMLDivElement>(null);
   const aliveRef = React.useRef(true);
   const loadSeqRef = React.useRef(0);
 
-  const configured = Boolean(settings?.configured);
-  const busy = saving !== null || restarting;
-  const anyTaskSaving = Object.keys(savingTasks).length > 0;
-  const sectionLoading = projectsLoading || tasksLoading || taskProjectsLoading;
-  const canRefresh =
-    !loading && !refreshing && !busy && !anyTaskSaving && !sectionLoading && (loaded || loadError !== null);
-  const canEditPolicy = loaded && configured && !busy && !refreshing && !loading && !sectionLoading && !anyTaskSaving;
-  const canEditTask = loaded && configured && !busy && !refreshing && !loading && !sectionLoading;
+  const configured = statusError === null && status !== null ? Boolean(status.configured) : null;
+  const pendingBinding = pendingBind !== null;
+  const bindLocked = pendingBinding || savingRule !== null || refreshing || loading || !loaded;
+  const ruleLocked = pendingBinding || savingRule !== null || refreshing || loading || !loaded;
+  const canRefresh = !loading && !refreshing && savingRule === null && pendingBind === null;
+  const allFailed = Boolean(statusError && projectsError && tasksError && taskProjectsError && projectSyncError);
 
-  const savedForm = React.useMemo(() => (settings ? formFromSettings(settings) : null), [settings]);
-  const dirty = savedForm !== null && !sameForm(form, savedForm);
-
-  const projectById = React.useMemo(() => new Map(projects.map((project) => [project.id, project])), [projects]);
-  const authorizedProjectIds = React.useMemo(
-    () =>
-      Array.from(
-        new Set(
-          (settings?.project_ids ?? [])
-            .map((projectId) => (typeof projectId === "string" ? projectId.trim() : ""))
-            .filter((projectId) => projectId !== ""),
-        ),
-      ),
-    [settings],
-  );
-  const orphanProjectIds = React.useMemo(
-    () => form.projectIds.filter((projectId) => !projectById.has(projectId)),
-    [form.projectIds, projectById],
-  );
-  const scopeDirty = React.useMemo(() => {
-    if (!savedForm) return false;
-    const current = new Set(form.projectIds);
-    const saved = new Set(savedForm.projectIds);
-    return current.size !== saved.size || [...current].some((projectId) => !saved.has(projectId));
-  }, [form.projectIds, savedForm]);
-
-  const projectLabelForId = React.useCallback(
-    (projectId: string): string => {
-      const project = projectById.get(projectId);
-      return project ? projectOptionLabel(project) : projectId;
-    },
-    [projectById],
-  );
-
-  const timeoutText = form.timeoutSeconds.trim();
-  const timeoutNumber = Number(timeoutText);
-  const timeoutInvalid =
-    !/^\d+$/.test(timeoutText) ||
-    !Number.isSafeInteger(timeoutNumber) ||
-    timeoutNumber < MIN_TIMEOUT_SECONDS ||
-    timeoutNumber > MAX_TIMEOUT_SECONDS;
-  const formProblem = React.useMemo(() => {
-    if (!settings) return null;
-    if (!settings.configured) return t("vulnhubProjectsPanel.validation.unconfigured");
-    if (timeoutInvalid) return t("vulnhubProjectsPanel.validation.timeout");
-    return null;
-  }, [settings, timeoutInvalid, t]);
-
-  const allListedSelected = projects.length > 0 && projects.every((project) => form.projectIds.includes(project.id));
-  const showProjectCount = projects.length > 0 || (orphanProjectIds.length > 0 && !projectsLoading);
-  const showOrphanProjects = orphanProjectIds.length > 0 && (projects.length > 0 || !projectsLoading);
-  const configError = (settings?.config_error ?? "").trim();
-  const taskInitialLoading = (tasksLoading && !tasksLoaded) || (taskProjectsLoading && !taskProjectsLoaded);
-  const unboundTaskCount = React.useMemo(() => {
-    const authorized = new Set(authorizedProjectIds);
-    let count = 0;
-    for (const task of tasks) {
-      const taskId = String(task.id);
-      const draft = taskDrafts[taskId];
-      const raw = draft ?? taskProjects[taskId] ?? "";
-      if (raw === "" || !authorized.has(raw)) count += 1;
+  const projectNodes = React.useMemo<BoardProjectNode[]>(() => {
+    const authorizedIds = new Set(projects.map((project) => project.id));
+    const revokedIds = new Set<string>();
+    if (projectsLoaded) {
+      for (const projectId of Object.values(taskProjects)) {
+        const value = projectId.trim();
+        if (value !== "" && !authorizedIds.has(value)) revokedIds.add(value);
+      }
     }
-    return count;
-  }, [tasks, authorizedProjectIds, taskProjects, taskDrafts]);
+    const nodes: BoardProjectNode[] = projects.map((project) => ({
+      id: project.id,
+      project,
+      revoked: false,
+    }));
+    for (const projectId of [...revokedIds].sort()) {
+      nodes.push({ id: projectId, project: null, revoked: true });
+    }
+    return nodes;
+  }, [projects, projectsLoaded, taskProjects]);
 
-  const applySettings = React.useCallback((next: VulnhubSettings) => {
-    setSettings(next);
-    setForm(formFromSettings(next));
-  }, []);
+  const projectNodeById = React.useMemo(() => new Map(projectNodes.map((node) => [node.id, node])), [projectNodes]);
+  const projectLabelById = React.useMemo(
+    () => new Map(projectNodes.map((node) => [node.id, node.project ? projectOptionLabel(node.project) : node.id])),
+    [projectNodes],
+  );
+  const projectLabelFor = React.useCallback(
+    (projectId: string): string => projectLabelById.get(projectId) ?? projectId,
+    [projectLabelById],
+  );
 
-  const applySectionResults = React.useCallback(
-    (
-      projectsResult: PromiseSettledResult<VulnhubProjectList>,
-      tasksResult: PromiseSettledResult<{ tasks: Task[] }>,
-      mapResult: PromiseSettledResult<VulnhubTaskProjects>,
-    ) => {
+  const effectiveTaskProjects = React.useMemo<Record<string, string>>(() => {
+    if (!pendingBind) return taskProjects;
+    return { ...taskProjects, [pendingBind.taskId]: pendingBind.projectId };
+  }, [pendingBind, taskProjects]);
+
+  const selectedTask = React.useMemo(
+    () => (selectedTaskId === null ? null : (tasks.find((task) => String(task.id) === selectedTaskId) ?? null)),
+    [selectedTaskId, tasks],
+  );
+  const selectedTaskKey = selectedTask ? String(selectedTask.id) : "";
+  const selectedTaskLabel = selectedTask ? taskDisplayName(selectedTask) : "";
+  const selectedTaskProjectId = selectedTaskKey !== "" ? (effectiveTaskProjects[selectedTaskKey] ?? "") : "";
+
+  const loadAll = React.useCallback(async (mode: LoadMode = "refresh") => {
+    const seq = ++loadSeqRef.current;
+    if (mode === "initial") setLoading(true);
+    else setRefreshing(true);
+    setStatusError(null);
+    setProjectsError(null);
+    setTasksError(null);
+    setTaskProjectsError(null);
+    setProjectSyncError(null);
+    try {
+      const [statusResult, projectsResult, tasksResult, mapResult, syncResult] = await Promise.allSettled([
+        api.vulnhubStatus(),
+        api.vulnhubProjects(),
+        api.tasks(),
+        api.vulnhubTaskProjects(),
+        api.vulnhubProjectSync(),
+      ]);
+      if (!aliveRef.current || seq !== loadSeqRef.current) return;
+
+      if (statusResult.status === "fulfilled") {
+        setStatus(statusResult.value);
+        setStatusError(null);
+      } else {
+        setStatusError(statusResult.reason);
+      }
+
       if (projectsResult.status === "fulfilled") {
         setProjects(Array.isArray(projectsResult.value.items) ? projectsResult.value.items : []);
         setProjectsLoaded(true);
@@ -445,6 +449,7 @@ export function VulnhubProjectsPanel({
       } else {
         setProjectsError(projectsResult.reason);
       }
+
       if (tasksResult.status === "fulfilled") {
         setTasks(Array.isArray(tasksResult.value.tasks) ? tasksResult.value.tasks : []);
         setTasksLoaded(true);
@@ -452,139 +457,33 @@ export function VulnhubProjectsPanel({
       } else {
         setTasksError(tasksResult.reason);
       }
+
       if (mapResult.status === "fulfilled") {
-        setTaskProjects(mapResult.value.task_projects ?? {});
-        setTaskProjectsLoaded(true);
+        setTaskProjects(normalizeTaskProjectMap(mapResult.value.task_projects));
         setTaskProjectsError(null);
       } else {
         setTaskProjectsError(mapResult.reason);
       }
-    },
-    [],
-  );
 
-  const loadAll = React.useCallback(
-    async (mode: "initial" | "refresh" = "refresh") => {
-      const seq = ++loadSeqRef.current;
-      if (mode === "initial") setLoading(true);
-      else setRefreshing(true);
-      setLoadError(null);
-      setProjectsLoading(true);
-      setProjectsError(null);
-      setTasksLoading(true);
-      setTasksError(null);
-      setTaskProjectsLoading(true);
-      setTaskProjectsError(null);
-      try {
-        const [settingsResult, projectsResult, tasksResult, mapResult] = await Promise.allSettled([
-          api.vulnhubSettings(),
-          api.vulnhubProjects(),
-          api.tasks(),
-          api.vulnhubTaskProjects(),
-        ]);
-        if (!aliveRef.current || seq !== loadSeqRef.current) return;
-        if (settingsResult.status === "fulfilled" && settingsResult.value) {
-          applySettings(settingsResult.value);
-          setLoaded(true);
-          setLoadError(null);
-          setRestartRequired(false);
-          setRestartWarning(false);
-          setFormError(null);
-          setTaskDrafts({});
-        } else {
-          setSettings(null);
-          setForm(EMPTY_FORM);
-          setLoaded(false);
-          setLoadError(
-            settingsResult.status === "rejected" ? settingsResult.reason : "vulnhubProjectsPanel.emptySettings",
-          );
-        }
-        applySectionResults(projectsResult, tasksResult, mapResult);
-        setLastLoadedAt(Date.now());
-      } finally {
-        if (aliveRef.current && seq === loadSeqRef.current) {
-          setLoading(false);
-          setRefreshing(false);
-          setProjectsLoading(false);
-          setTasksLoading(false);
-          setTaskProjectsLoading(false);
-        }
+      if (syncResult.status === "fulfilled") {
+        setProjectSync(normalizeProjectSync(syncResult.value));
+        setProjectSyncLoaded(true);
+        setProjectSyncError(null);
+      } else {
+        setProjectSyncError(syncResult.reason);
       }
-    },
-    [applySectionResults, applySettings],
-  );
 
-  /** Refresh everything except settings after a policy save or a restart. */
-  const refreshNonSettings = React.useCallback(async () => {
-    const seq = ++loadSeqRef.current;
-    setProjectsLoading(true);
-    setProjectsError(null);
-    setTasksLoading(true);
-    setTasksError(null);
-    setTaskProjectsLoading(true);
-    setTaskProjectsError(null);
-    try {
-      const [projectsResult, tasksResult, mapResult] = await Promise.allSettled([
-        api.vulnhubProjects(),
-        api.tasks(),
-        api.vulnhubTaskProjects(),
-      ]);
-      if (!aliveRef.current || seq !== loadSeqRef.current) return;
-      applySectionResults(projectsResult, tasksResult, mapResult);
+      setRuleDrafts({});
+      setRuleErrors({});
+      setPendingBind(null);
+      setDraggingTaskId(null);
+      setDragOverProjectId(null);
       setLastLoadedAt(Date.now());
     } finally {
       if (aliveRef.current && seq === loadSeqRef.current) {
-        setProjectsLoading(false);
-        setTasksLoading(false);
-        setTaskProjectsLoading(false);
-      }
-    }
-  }, [applySectionResults]);
-
-  const loadProjects = React.useCallback(async () => {
-    setProjectsLoading(true);
-    setProjectsError(null);
-    try {
-      const result = await api.vulnhubProjects();
-      if (!aliveRef.current) return;
-      setProjects(Array.isArray(result.items) ? result.items : []);
-      setProjectsLoaded(true);
-      setProjectsError(null);
-      setLastLoadedAt(Date.now());
-    } catch (error) {
-      if (aliveRef.current) setProjectsError(error);
-    } finally {
-      if (aliveRef.current) setProjectsLoading(false);
-    }
-  }, []);
-
-  const loadTaskSection = React.useCallback(async () => {
-    setTasksLoading(true);
-    setTasksError(null);
-    setTaskProjectsLoading(true);
-    setTaskProjectsError(null);
-    try {
-      const [tasksResult, mapResult] = await Promise.allSettled([api.tasks(), api.vulnhubTaskProjects()]);
-      if (!aliveRef.current) return;
-      if (tasksResult.status === "fulfilled") {
-        setTasks(Array.isArray(tasksResult.value.tasks) ? tasksResult.value.tasks : []);
-        setTasksLoaded(true);
-        setTasksError(null);
-      } else {
-        setTasksError(tasksResult.reason);
-      }
-      if (mapResult.status === "fulfilled") {
-        setTaskProjects(mapResult.value.task_projects ?? {});
-        setTaskProjectsLoaded(true);
-        setTaskProjectsError(null);
-      } else {
-        setTaskProjectsError(mapResult.reason);
-      }
-      setLastLoadedAt(Date.now());
-    } finally {
-      if (aliveRef.current) {
-        setTasksLoading(false);
-        setTaskProjectsLoading(false);
+        setLoading(false);
+        setRefreshing(false);
+        setLoaded(true);
       }
     }
   }, []);
@@ -597,189 +496,267 @@ export function VulnhubProjectsPanel({
     };
   }, [loadAll]);
 
-  /**
-   * Poll /health and the settings endpoint every 2 seconds (up to 60s) after a
-   * restart request. A successful response must be preceded by a failure, or
-   * the quiet period must have elapsed, so a delayed exit is not mistaken for
-   * a completed restart.
-   */
-  const waitForRestart = React.useCallback(async () => {
-    setRestarting(true);
-    setRestartWarning(false);
-    const startedAt = Date.now();
-    const deadline = startedAt + RESTART_TIMEOUT_MS;
-    let sawDown = false;
-    while (Date.now() < deadline) {
-      await sleep(RESTART_POLL_MS);
-      if (!aliveRef.current) return;
-      try {
-        const health = await api.health();
-        if (!health?.ok) {
-          sawDown = true;
-          continue;
-        }
-        const next = await api.vulnhubSettings();
-        if (!next) continue;
-        if (!sawDown && Date.now() - startedAt < RESTART_MIN_QUIET_MS) continue;
-        if (!aliveRef.current) return;
-        applySettings(next);
-        setLoaded(true);
-        setLoadError(null);
-        setRestartRequired(false);
-        setRestartWarning(false);
-        setFormError(null);
-        setTaskDrafts({});
-        await refreshNonSettings();
-        if (!aliveRef.current) return;
-        setRestarting(false);
-        toast.success(liveT("vulnhubProjectsPanel.restartDone"));
-        return;
-      } catch {
-        sawDown = true;
-      }
+  React.useEffect(() => {
+    if (selectedTaskId !== null && !tasks.some((task) => String(task.id) === selectedTaskId)) {
+      setSelectedTaskId(null);
     }
-    if (!aliveRef.current) return;
-    setRestarting(false);
-    setRestartWarning(true);
-    toast.error(liveT("vulnhubProjectsPanel.restartTimeout"));
-  }, [applySettings, liveT, refreshNonSettings]);
+  }, [selectedTaskId, tasks]);
 
   const refreshAll = () => {
-    void loadAll(loaded ? "refresh" : "initial");
+    void loadAll("refresh");
   };
 
-  const updateForm = (patch: Partial<PolicyFormState>) => {
-    setForm((prev) => ({ ...prev, ...patch }));
-    setFormError(null);
-  };
-
-  const toggleProject = (projectId: string, checked: boolean) => {
-    setForm((prev) => {
-      let nextIds: string[];
-      if (checked) {
-        nextIds = prev.projectIds.includes(projectId) ? prev.projectIds : [...prev.projectIds, projectId];
-      } else {
-        nextIds = prev.projectIds.filter((item) => item !== projectId);
-      }
-      return { ...prev, projectIds: nextIds };
-    });
-    setFormError(null);
-  };
-
-  const selectAllProjects = () => {
-    setForm((prev) => {
-      const merged = [...prev.projectIds];
-      for (const project of projects) {
-        if (project.id && !merged.includes(project.id)) merged.push(project.id);
-      }
-      return { ...prev, projectIds: merged };
-    });
-    setFormError(null);
-  };
-
-  const clearAllProjects = () => {
-    setForm((prev) => ({ ...prev, projectIds: [] }));
-    setFormError(null);
-  };
-
-  const submit = async (restart: boolean) => {
-    if (!settings || saving !== null || restarting || refreshing || sectionLoading || anyTaskSaving) return;
-    if (formProblem) {
-      setFormError(formProblem);
-      toast.error(formProblem);
+  const computeConnectors = React.useCallback(() => {
+    const board = boardRef.current;
+    if (!board) {
+      setConnectors((prev) => (prev.length === 0 ? prev : []));
       return;
     }
-    setFormError(null);
-    setSaving(restart ? "restart" : "save");
-    setRestartWarning(false);
-    try {
-      const result = await api.saveVulnhubSettings(buildPayload(form, restart));
-      if (!aliveRef.current) return;
-      const nextSettings = result.settings ?? (await api.vulnhubSettings());
-      if (!aliveRef.current) return;
-      applySettings(nextSettings);
-      setLoaded(true);
-      setLoadError(null);
-      setTaskDrafts({});
-      setRestartRequired((prev) => prev || Boolean(result.restart_required));
-      if (restart && result.restart_requested !== false) {
-        setSaving(null);
-        await waitForRestart();
-        return;
-      }
-      await refreshNonSettings();
-      if (!aliveRef.current) return;
-      if (restart) {
-        toast.success(liveT("vulnhubProjectsPanel.savedNoRestart"));
-      } else if (result.restart_required) {
-        toast.success(liveT("vulnhubProjectsPanel.savedRestartRequired"));
-      } else {
-        toast.success(liveT("vulnhubProjectsPanel.saveSuccess"));
-      }
-    } catch (error) {
-      if (!aliveRef.current) return;
-      const failure = liveT("vulnhubProjectsPanel.saveFailed", { message: errorDetail(error, liveT) });
-      setFormError(failure);
-      toast.error(failure);
-    } finally {
-      if (aliveRef.current) setSaving(null);
+    const boardRect = board.getBoundingClientRect();
+    if (boardRect.width <= 0) return;
+
+    const taskRects = new Map<string, DOMRect>();
+    board.querySelectorAll<HTMLElement>("[data-sync-task-id]").forEach((element) => {
+      const taskId = element.dataset.syncTaskId;
+      if (taskId) taskRects.set(taskId, element.getBoundingClientRect());
+    });
+    const projectRects = new Map<string, DOMRect>();
+    board.querySelectorAll<HTMLElement>("[data-sync-project-id]").forEach((element) => {
+      const projectId = element.dataset.syncProjectId;
+      if (projectId) projectRects.set(projectId, element.getBoundingClientRect());
+    });
+    const revokedById = new Map(projectNodes.map((node) => [node.id, node.revoked]));
+    const taskIds = new Set(tasks.map((task) => String(task.id)));
+
+    const next: Connector[] = [];
+    for (const [taskId, rawProjectId] of Object.entries(effectiveTaskProjects)) {
+      if (!taskIds.has(taskId)) continue;
+      const projectId = rawProjectId.trim();
+      if (projectId === "") continue;
+      const taskRect = taskRects.get(taskId);
+      const projectRect = projectRects.get(projectId);
+      if (!taskRect || !projectRect) continue;
+      // Connectors are drawn for the side-by-side desktop columns. When the
+      // columns stack on narrow screens the task cards carry the same
+      // relationship as text ("Connected to …"), so skip the crossing lines.
+      if (projectRect.left < taskRect.right - 1) continue;
+
+      const startX = roundCoordinate(taskRect.right - boardRect.left);
+      const startY = roundCoordinate(taskRect.top - boardRect.top + taskRect.height / 2);
+      const endX = roundCoordinate(projectRect.left - boardRect.left);
+      const endY = roundCoordinate(projectRect.top - boardRect.top + projectRect.height / 2);
+      const bend = Math.max(24, (endX - startX) / 2);
+      const path = `M ${startX} ${startY} C ${roundCoordinate(startX + bend)} ${startY}, ${roundCoordinate(endX - bend)} ${endY}, ${endX} ${endY}`;
+      next.push({
+        key: `${taskId}->${projectId}`,
+        taskId,
+        projectId,
+        path,
+        startX,
+        startY,
+        endX,
+        endY,
+        revoked: revokedById.get(projectId) === true,
+      });
     }
+    setConnectors((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
+  }, [effectiveTaskProjects, projectNodes, tasks]);
+
+  useIsomorphicLayoutEffect(() => {
+    computeConnectors();
+  }, [computeConnectors]);
+
+  React.useEffect(() => {
+    const board = boardRef.current;
+    if (!board) return;
+    const handleResize = () => computeConnectors();
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(handleResize);
+      observer.observe(board);
+      board.querySelectorAll("[data-sync-task-id], [data-sync-project-id]").forEach((node) => observer?.observe(node));
+    }
+    window.addEventListener("resize", handleResize);
+    const frame = window.requestAnimationFrame(handleResize);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      window.removeEventListener("resize", handleResize);
+      observer?.disconnect();
+    };
+  }, [computeConnectors]);
+
+  const toggleTaskSelection = (taskId: string) => {
+    if (bindLocked) return;
+    setSelectedTaskId((prev) => (prev === taskId ? null : taskId));
   };
 
-  const changeTaskProject = async (task: Task, requestedProjectId: string) => {
-    if (!settings || busy || refreshing || sectionLoading) return;
-    const taskId = String(task.id);
-    if (savingTasks[taskId]) return;
-    const taskLabel = taskDisplayName(task);
-    const nextProjectId = requestedProjectId.trim();
-    if (nextProjectId === "" || !authorizedProjectIds.includes(nextProjectId)) return;
-    const stored = taskProjects[taskId] ?? "";
-    const draft = taskDrafts[taskId];
-    const currentRaw = draft ?? stored;
-    if (nextProjectId === currentRaw) return;
+  const bindTaskToProject = async (taskId: string, projectId: string) => {
+    if (bindLocked) return;
+    const task = tasks.find((item) => String(item.id) === taskId);
+    const node = projectNodeById.get(projectId);
+    if (!task || !node || node.revoked) return;
+    if ((taskProjects[taskId] ?? "") === projectId) return;
 
-    setTaskDrafts((prev) => ({ ...prev, [taskId]: nextProjectId }));
-    setSavingTasks((prev) => ({ ...prev, [taskId]: true }));
+    const taskLabel = taskDisplayName(task);
+    const projectLabel = projectLabelFor(projectId);
+    setSelectedTaskId(taskId);
+    setPendingBind({ taskId, projectId });
     try {
-      const result = await api.saveVulnhubTaskProject(taskId, nextProjectId);
+      const result = await api.saveVulnhubTaskProject(taskId, projectId);
       if (!aliveRef.current) return;
-      setTaskProjects(result.task_projects ?? {});
-      setTaskProjectsLoaded(true);
+      setTaskProjects(normalizeTaskProjectMap(result.task_projects));
       setTaskProjectsError(null);
-      toast.success(
-        liveT("vulnhubProjectsPanel.tasks.saved", {
-          task: taskLabel,
-          project: projectLabelForId(nextProjectId),
-        }),
-      );
+      toast.success(liveT("vulnhubProjectsPanel.tasks.bindSuccess", { task: taskLabel, project: projectLabel }));
     } catch (error) {
       if (!aliveRef.current) return;
       toast.error(
-        liveT("vulnhubProjectsPanel.tasks.saveFailed", {
+        liveT("vulnhubProjectsPanel.tasks.bindFailed", {
           task: taskLabel,
+          project: projectLabel,
           message: errorDetail(error, liveT),
         }),
       );
     } finally {
-      if (aliveRef.current) {
-        setSavingTasks((prev) => {
-          const next = { ...prev };
-          delete next[taskId];
-          return next;
-        });
-        setTaskDrafts((prev) => {
-          const next = { ...prev };
-          delete next[taskId];
-          return next;
-        });
-      }
+      if (aliveRef.current) setPendingBind(null);
     }
   };
 
-  let saveRestartLabel = t("vulnhubProjectsPanel.saveAndRestart");
-  if (saving === "restart") saveRestartLabel = t("vulnhubProjectsPanel.savingAndRestarting");
-  else if (restarting) saveRestartLabel = t("vulnhubProjectsPanel.restartingButton");
-  const saveRestartBusy = saving === "restart" || restarting;
+  const activateProject = (node: BoardProjectNode) => {
+    if (bindLocked) return;
+    if (!selectedTask) {
+      toast.info(liveT("vulnhubProjectsPanel.selection.pickTaskFirst"));
+      return;
+    }
+    if (node.revoked) {
+      toast.info(liveT("vulnhubProjectsPanel.selection.revokedTarget"));
+      return;
+    }
+    void bindTaskToProject(selectedTaskKey, node.id);
+  };
+
+  const handleProjectCardClick = (event: React.MouseEvent<HTMLLIElement>, node: BoardProjectNode) => {
+    const target = event.target;
+    if (target instanceof Element && target.closest("button, input, label, form")) return;
+    activateProject(node);
+  };
+
+  const handleTaskDragStart = (event: React.DragEvent<HTMLButtonElement>, taskId: string) => {
+    if (bindLocked) {
+      event.preventDefault();
+      return;
+    }
+    setSelectedTaskId(taskId);
+    setDraggingTaskId(taskId);
+    event.dataTransfer.effectAllowed = "link";
+    event.dataTransfer.setData("text/plain", taskId);
+  };
+
+  const handleTaskDragEnd = () => {
+    setDraggingTaskId(null);
+    setDragOverProjectId(null);
+  };
+
+  const handleProjectDragOver = (event: React.DragEvent<HTMLLIElement>, node: BoardProjectNode) => {
+    if (draggingTaskId === null) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = node.revoked ? "none" : "link";
+    setDragOverProjectId(node.revoked ? null : node.id);
+  };
+
+  const handleProjectDragLeave = (event: React.DragEvent<HTMLLIElement>, node: BoardProjectNode) => {
+    const next = event.relatedTarget;
+    if (next instanceof Node && event.currentTarget.contains(next)) return;
+    setDragOverProjectId((prev) => (prev === node.id ? null : prev));
+  };
+
+  const handleProjectDrop = (event: React.DragEvent<HTMLLIElement>, node: BoardProjectNode) => {
+    if (draggingTaskId === null) return;
+    event.preventDefault();
+    const taskId = draggingTaskId;
+    setDraggingTaskId(null);
+    setDragOverProjectId(null);
+    if (node.revoked) {
+      toast.info(liveT("vulnhubProjectsPanel.selection.revokedTarget"));
+      return;
+    }
+    void bindTaskToProject(taskId, node.id);
+  };
+
+  const updateRuleDraft = (projectId: string, patch: Partial<RuleDraft>) => {
+    const fallback = draftFromRule(resolveProjectRule(projectSync, projectId));
+    setRuleDrafts((prev) => ({
+      ...prev,
+      [projectId]: { ...(prev[projectId] ?? fallback), ...patch },
+    }));
+    setRuleErrors((prev) => {
+      if (!(projectId in prev)) return prev;
+      const next = { ...prev };
+      delete next[projectId];
+      return next;
+    });
+  };
+
+  const saveProjectRule = async (projectId: string) => {
+    if (ruleLocked) return;
+    const draft = ruleDrafts[projectId];
+    if (!draft) return;
+    const timeoutSeconds = parseTimeoutSeconds(draft.timeoutSeconds);
+    if (timeoutSeconds === null) return;
+    const saved = resolveProjectRule(projectSync, projectId);
+    if (sameRuleDraft(draft, saved)) return;
+
+    const projectLabel = projectLabelFor(projectId);
+    const rule: VulnhubProjectSyncRule = {
+      auto_submit: draft.autoSubmit,
+      bulk_async: draft.bulkAsync,
+      timeout_seconds: timeoutSeconds,
+    };
+    setSavingRule(projectId);
+    setRuleErrors((prev) => {
+      if (!(projectId in prev)) return prev;
+      const next = { ...prev };
+      delete next[projectId];
+      return next;
+    });
+    try {
+      const result = await api.saveVulnhubProjectSync(projectId, rule);
+      if (!aliveRef.current) return;
+      const next = normalizeProjectSync(result);
+      setProjectSync({
+        ok: next.ok,
+        rules: { ...(projectSync?.rules ?? {}), ...next.rules, [projectId]: next.rules[projectId] ?? rule },
+        defaults: next.defaults,
+      });
+      setProjectSyncLoaded(true);
+      setProjectSyncError(null);
+      setRuleDrafts((prev) => {
+        if (!(projectId in prev)) return prev;
+        const updated = { ...prev };
+        delete updated[projectId];
+        return updated;
+      });
+      toast.success(liveT("vulnhubProjectsPanel.rules.saved", { project: projectLabel }));
+    } catch (error) {
+      if (!aliveRef.current) return;
+      // Roll back the draft to the last saved rule; the error stays on the card.
+      setRuleDrafts((prev) => {
+        if (!(projectId in prev)) return prev;
+        const updated = { ...prev };
+        delete updated[projectId];
+        return updated;
+      });
+      const failure = liveT("vulnhubProjectsPanel.rules.saveFailed", {
+        project: projectLabel,
+        message: errorDetail(error, liveT),
+      });
+      setRuleErrors((prev) => ({ ...prev, [projectId]: failure }));
+      toast.error(failure);
+    } finally {
+      if (aliveRef.current) setSavingRule(null);
+    }
+  };
+
+  const retryLabel = t("vulnhubProjectsPanel.retry");
 
   return (
     <Card
@@ -794,18 +771,8 @@ export function VulnhubProjectsPanel({
             <ListChecksIcon className="size-4" aria-hidden="true" />
           </div>
           <div className="min-w-0 flex-1 space-y-1">
-            <CardTitle
-              id="vulnhub-projects-panel-heading"
-              className="flex flex-wrap items-center gap-2 text-base leading-snug"
-            >
-              <span>{t("vulnhubProjectsPanel.title")}</span>
-              {loaded && settings ? (
-                <Badge variant={configured ? "secondary" : "outline"} className="font-normal text-[10px]">
-                  {configured
-                    ? t("vulnhubProjectsPanel.badge.configured")
-                    : t("vulnhubProjectsPanel.badge.unconfigured")}
-                </Badge>
-              ) : null}
+            <CardTitle id="vulnhub-projects-panel-heading" className="text-base leading-snug">
+              {t("vulnhubProjectsPanel.title")}
             </CardTitle>
             <CardDescription className="leading-relaxed">{t("vulnhubProjectsPanel.description")}</CardDescription>
           </div>
@@ -826,750 +793,623 @@ export function VulnhubProjectsPanel({
         </div>
       </CardHeader>
 
-      <CardContent className="space-y-6">
+      <CardContent className="space-y-4">
         {loading && !loaded ? (
           <div className="space-y-4" aria-busy="true">
             <p className="flex items-center gap-2 text-muted-foreground text-sm" role="status">
               <Loader2Icon className="size-4 animate-spin" aria-hidden="true" />
               {t("vulnhubProjectsPanel.loading")}
             </p>
-            <Skeleton className="h-28 w-full rounded-xl" />
-            <div className="space-y-2">
-              <Skeleton className="h-4 w-36" />
-              <Skeleton className="h-8 w-full" />
-              <Skeleton className="h-8 w-full" />
-              <Skeleton className="h-8 w-2/3" />
-            </div>
-            <div className="space-y-2">
-              <Skeleton className="h-4 w-28" />
-              <div className="grid gap-2 sm:grid-cols-2">
-                <Skeleton className="h-16 w-full rounded-lg" />
-                <Skeleton className="h-16 w-full rounded-lg" />
+            <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:gap-x-16">
+              <div className="space-y-2.5">
+                <Skeleton className="h-5 w-24" />
+                <Skeleton className="h-24 w-full rounded-xl" />
+                <Skeleton className="h-24 w-full rounded-xl" />
+              </div>
+              <div className="space-y-2.5">
+                <Skeleton className="h-5 w-24" />
+                <Skeleton className="h-48 w-full rounded-xl" />
               </div>
             </div>
           </div>
         ) : null}
 
-        {loadError !== null && !loaded ? (
-          <Alert variant="destructive" className="border-destructive/40 bg-destructive/5">
-            <CircleAlertIcon />
-            <AlertTitle>{t("vulnhubProjectsPanel.loadFailedTitle")}</AlertTitle>
-            <AlertDescription className="space-y-2">
-              <p className="break-all">
-                {t("vulnhubProjectsPanel.loadFailed", { message: errorDetail(loadError, t) })}
-              </p>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => void loadAll("initial")}
-                disabled={loading}
-              >
-                <RefreshCwIcon className={cn("size-3.5", loading && "animate-spin")} aria-hidden="true" />
-                {t("vulnhubProjectsPanel.reload")}
-              </Button>
-            </AlertDescription>
-          </Alert>
+        {loaded && allFailed ? (
+          <SectionErrorAlert
+            title={t("vulnhubProjectsPanel.loadFailedTitle")}
+            message={t("vulnhubProjectsPanel.loadFailed", {
+              message: errorDetail(statusError ?? projectsError, t),
+            })}
+            retryLabel={t("vulnhubProjectsPanel.reload")}
+            onRetry={refreshAll}
+            retryDisabled={!canRefresh}
+            retryBusy={refreshing}
+          />
         ) : null}
 
-        {loaded && settings ? (
+        {loaded && !allFailed ? (
           <>
-            {configError !== "" ? (
-              <Alert variant="destructive" className="border-destructive/40 bg-destructive/5">
-                <CircleAlertIcon />
-                <AlertTitle>{t("vulnhubProjectsPanel.configErrorTitle")}</AlertTitle>
-                <AlertDescription className="space-y-2">
-                  <p className="break-all">{t("vulnhubProjectsPanel.configErrorBody", { message: configError })}</p>
-                  <Button asChild size="sm" variant="outline">
-                    <Link href="/system/settings#vulnhub">
-                      <PlugZapIcon className="size-3.5" aria-hidden="true" />
-                      {t("vulnhubProjectsPanel.openConnectionSettings")}
-                    </Link>
-                  </Button>
-                </AlertDescription>
-              </Alert>
-            ) : null}
+            <div className="space-y-2 empty:hidden">
+              {statusError !== null ? (
+                <SectionErrorAlert
+                  title={t("vulnhubProjectsPanel.status.loadFailedTitle")}
+                  message={t("vulnhubProjectsPanel.status.loadFailed", {
+                    message: errorDetail(statusError, t),
+                  })}
+                  retryLabel={retryLabel}
+                  onRetry={refreshAll}
+                  retryDisabled={!canRefresh}
+                  retryBusy={refreshing}
+                />
+              ) : null}
 
-            {!configured && configError === "" ? (
-              <Alert className="border-amber-500/40 bg-amber-500/10 text-amber-900 dark:text-amber-100 [&>svg]:text-amber-600 dark:[&>svg]:text-amber-300">
-                <TriangleAlertIcon />
-                <AlertTitle>{t("vulnhubProjectsPanel.unconfiguredTitle")}</AlertTitle>
-                <AlertDescription className="space-y-2 text-amber-900/80 dark:text-amber-100/80">
-                  <p>{t("vulnhubProjectsPanel.unconfiguredBody")}</p>
-                  <Button asChild size="sm" variant="outline">
-                    <Link href="/system/settings#vulnhub">
-                      <PlugZapIcon className="size-3.5" aria-hidden="true" />
-                      {t("vulnhubProjectsPanel.openConnectionSettings")}
-                    </Link>
-                  </Button>
-                </AlertDescription>
-              </Alert>
-            ) : null}
+              {configured === false ? (
+                <Alert className="border-amber-500/40 bg-amber-500/10 text-amber-900 dark:text-amber-100 [&>svg]:text-amber-600 dark:[&>svg]:text-amber-300">
+                  <TriangleAlertIcon />
+                  <AlertTitle>{t("vulnhubProjectsPanel.unconfiguredTitle")}</AlertTitle>
+                  <AlertDescription className="space-y-2 text-amber-900/80 dark:text-amber-100/80">
+                    <p>{t("vulnhubProjectsPanel.unconfiguredBody")}</p>
+                    <Button asChild size="sm" variant="outline">
+                      <Link href="/system/settings#vulnhub">
+                        <PlugZapIcon className="size-3.5" aria-hidden="true" />
+                        {t("vulnhubProjectsPanel.openConnectionSettings")}
+                      </Link>
+                    </Button>
+                  </AlertDescription>
+                </Alert>
+              ) : null}
 
-            <form
-              noValidate
-              onSubmit={(event) => {
-                event.preventDefault();
-                void submit(false);
-              }}
-              className="space-y-5"
-              aria-busy={busy || refreshing || anyTaskSaving || undefined}
+              {projectsError !== null && configured !== false ? (
+                <SectionErrorAlert
+                  title={t("vulnhubProjectsPanel.projects.loadFailedTitle")}
+                  message={t("vulnhubProjectsPanel.projects.loadFailed", {
+                    message: errorDetail(projectsError, t),
+                  })}
+                  retryLabel={retryLabel}
+                  onRetry={refreshAll}
+                  retryDisabled={!canRefresh}
+                  retryBusy={refreshing}
+                />
+              ) : null}
+
+              {projectSyncError !== null ? (
+                <SectionErrorAlert
+                  title={t("vulnhubProjectsPanel.rules.loadFailedTitle")}
+                  message={t("vulnhubProjectsPanel.rules.loadFailed", {
+                    message: errorDetail(projectSyncError, t),
+                  })}
+                  retryLabel={retryLabel}
+                  onRetry={refreshAll}
+                  retryDisabled={!canRefresh}
+                  retryBusy={refreshing}
+                />
+              ) : null}
+
+              {tasksError !== null ? (
+                <SectionErrorAlert
+                  title={t("vulnhubProjectsPanel.tasks.loadFailedTitle")}
+                  message={t("vulnhubProjectsPanel.tasks.loadFailed", {
+                    message: errorDetail(tasksError, t),
+                  })}
+                  retryLabel={retryLabel}
+                  onRetry={refreshAll}
+                  retryDisabled={!canRefresh}
+                  retryBusy={refreshing}
+                />
+              ) : null}
+
+              {taskProjectsError !== null ? (
+                <SectionErrorAlert
+                  title={t("vulnhubProjectsPanel.tasks.mapLoadFailedTitle")}
+                  message={t("vulnhubProjectsPanel.tasks.mapLoadFailed", {
+                    message: errorDetail(taskProjectsError, t),
+                  })}
+                  retryLabel={retryLabel}
+                  onRetry={refreshAll}
+                  retryDisabled={!canRefresh}
+                  retryBusy={refreshing}
+                />
+              ) : null}
+            </div>
+
+            <div
+              className={cn(
+                "flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs leading-relaxed",
+                selectedTask
+                  ? "border-primary/40 bg-primary/5 text-foreground"
+                  : "border-dashed bg-muted/20 text-muted-foreground",
+              )}
+              aria-live="polite"
             >
-              {/* ---- Project authorization ---- */}
-              <section className="space-y-3" aria-labelledby="vulnhub-projects-auth-heading">
-                <SectionHeading
-                  id="vulnhub-projects-auth-heading"
-                  icon={CableIcon}
-                  title={t("vulnhubProjectsPanel.projects.title")}
-                  description={t("vulnhubProjectsPanel.projects.description")}
-                />
-                <p className="flex items-start gap-1.5 rounded-lg border border-dashed bg-muted/20 px-3 py-2 text-muted-foreground text-xs leading-relaxed">
-                  <ListChecksIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-                  <span>{t("vulnhubProjectsPanel.projects.note")}</span>
-                </p>
-
-                {!configured ? (
-                  <p className="flex items-start gap-1.5 rounded-lg border bg-muted/20 px-3 py-2.5 text-muted-foreground text-xs leading-relaxed">
-                    <PlugZapIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-                    <span>{t("vulnhubProjectsPanel.projects.unconfigured")}</span>
-                  </p>
-                ) : null}
-
-                {configured && projectsError ? (
-                  <Alert variant="destructive" className="border-destructive/40 bg-destructive/5">
-                    <CircleAlertIcon />
-                    <AlertTitle>{t("vulnhubProjectsPanel.projects.loadFailedTitle")}</AlertTitle>
-                    <AlertDescription className="space-y-2">
-                      <p className="break-all">
-                        {t("vulnhubProjectsPanel.projects.loadFailed", {
-                          message: errorDetail(projectsError, t),
-                        })}
-                      </p>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() => void loadProjects()}
-                        disabled={projectsLoading || busy || refreshing}
-                      >
-                        <RefreshCwIcon
-                          className={cn("size-3.5", projectsLoading && "animate-spin")}
-                          aria-hidden="true"
-                        />
-                        {t("vulnhubProjectsPanel.projects.reload")}
-                      </Button>
-                    </AlertDescription>
-                  </Alert>
-                ) : null}
-
-                {configured && projectsLoading && projects.length === 0 ? (
-                  <div className="space-y-2" aria-busy="true">
-                    <p className="flex items-center gap-2 text-muted-foreground text-xs" role="status">
-                      <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
-                      {t("vulnhubProjectsPanel.projects.loading")}
-                    </p>
-                    <Skeleton className="h-14 w-full rounded-lg" />
-                    <Skeleton className="h-14 w-full rounded-lg" />
-                  </div>
-                ) : null}
-
-                {showProjectCount ? (
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-muted-foreground text-xs tabular-nums">
-                      {t("vulnhubProjectsPanel.projects.selected", { count: form.projectIds.length })}
-                    </span>
-                    <div className="flex items-center gap-1.5">
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="outline"
-                        onClick={selectAllProjects}
-                        disabled={!canEditPolicy || allListedSelected}
-                      >
-                        {t("vulnhubProjectsPanel.projects.selectAll")}
-                      </Button>
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="ghost"
-                        onClick={clearAllProjects}
-                        disabled={!canEditPolicy || form.projectIds.length === 0}
-                      >
-                        {t("vulnhubProjectsPanel.projects.clearAll")}
-                      </Button>
-                    </div>
-                  </div>
-                ) : null}
-
-                {projects.length > 0 ? (
-                  <fieldset
-                    className="m-0 grid min-w-0 gap-2 border-0 p-0 sm:grid-cols-2"
-                    aria-label={t("vulnhubProjectsPanel.projects.title")}
-                  >
-                    {projects.map((project) => {
-                      const checked = form.projectIds.includes(project.id);
-                      const phaseRaw = (project.phase || project.project_phase || "").trim();
-                      const statusRaw = (project.status || "").trim();
-                      const primaryState = phaseLabel(phaseRaw || statusRaw, t);
-                      const secondaryState =
-                        phaseRaw !== "" && statusRaw !== "" && statusRaw.toLowerCase() !== phaseRaw.toLowerCase()
-                          ? phaseLabel(statusRaw, t)
-                          : "";
-                      const name = (project.name ?? "").trim();
-                      const code = (project.code ?? "").trim();
-                      const title = name || code || project.id;
-                      const showCode = code !== "" && code !== title && code !== project.id;
-                      return (
-                        <label
-                          key={project.id}
-                          htmlFor={`vulnhub-project-${project.id}`}
-                          className={cn(
-                            "flex cursor-pointer items-start gap-2.5 rounded-lg border p-3 transition-colors",
-                            checked ? "border-primary/50 bg-primary/5" : "border-border bg-card hover:bg-muted/40",
-                            !canEditPolicy && "cursor-not-allowed opacity-60",
-                          )}
-                        >
-                          <Checkbox
-                            id={`vulnhub-project-${project.id}`}
-                            className="mt-0.5"
-                            checked={checked}
-                            disabled={!canEditPolicy}
-                            onCheckedChange={(value) => toggleProject(project.id, value === true)}
-                          />
-                          <span className="min-w-0 flex-1 space-y-1">
-                            <span className="flex flex-wrap items-center gap-1.5">
-                              <span className="break-all font-medium text-sm leading-snug">{title}</span>
-                              {primaryState !== "" ? (
-                                <Badge variant="secondary" className="font-normal text-[10px]">
-                                  {primaryState}
-                                </Badge>
-                              ) : null}
-                              {secondaryState !== "" ? (
-                                <Badge variant="outline" className="font-normal text-[10px]">
-                                  {secondaryState}
-                                </Badge>
-                              ) : null}
-                            </span>
-                            <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-muted-foreground text-xs">
-                              {showCode ? <code className="font-mono">{code}</code> : null}
-                              {showCode ? <span aria-hidden="true">·</span> : null}
-                              <span className="truncate font-mono text-[11px]" title={project.id}>
-                                {project.id}
-                              </span>
-                            </span>
-                          </span>
-                        </label>
-                      );
-                    })}
-                  </fieldset>
-                ) : null}
-
-                {projects.length === 0 && configured && projectsLoaded && !projectsError && !projectsLoading ? (
-                  <div className="flex flex-col items-center gap-1.5 rounded-lg border border-dashed bg-muted/20 px-4 py-6 text-center">
-                    <ListChecksIcon className="size-5 text-muted-foreground/60" aria-hidden="true" />
-                    <p className="font-medium text-sm">{t("vulnhubProjectsPanel.projects.empty")}</p>
-                    <p className="max-w-md text-muted-foreground text-xs leading-relaxed">
-                      {t("vulnhubProjectsPanel.projects.emptyHint")}
-                    </p>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="mt-1"
-                      onClick={() => void loadProjects()}
-                      disabled={projectsLoading || busy || refreshing}
-                    >
-                      <RefreshCwIcon className={cn("size-3.5", projectsLoading && "animate-spin")} aria-hidden="true" />
-                      {t("vulnhubProjectsPanel.projects.reload")}
-                    </Button>
-                  </div>
-                ) : null}
-
-                {showOrphanProjects ? (
-                  <div className="space-y-1.5">
-                    <p className="text-muted-foreground text-xs leading-relaxed">
-                      {projectsLoaded
-                        ? t("vulnhubProjectsPanel.projects.fallbackDetail")
-                        : t("vulnhubProjectsPanel.projects.fallback")}
-                    </p>
-                    <div className="space-y-1.5">
-                      {orphanProjectIds.map((projectId) => (
-                        <label
-                          key={projectId}
-                          htmlFor={`vulnhub-project-fallback-${projectId}`}
-                          className={cn(
-                            "flex items-center gap-2.5 rounded-lg border border-dashed bg-muted/20 px-3 py-2",
-                            !canEditPolicy && "cursor-not-allowed opacity-60",
-                          )}
-                        >
-                          <Checkbox
-                            id={`vulnhub-project-fallback-${projectId}`}
-                            checked={form.projectIds.includes(projectId)}
-                            disabled={!canEditPolicy}
-                            onCheckedChange={(value) => toggleProject(projectId, value === true)}
-                          />
-                          <span className="min-w-0 flex-1 truncate font-mono text-xs" title={projectId}>
-                            {projectId}
-                          </span>
-                          <Badge variant="outline" className="shrink-0 font-normal text-[10px]">
-                            {t("vulnhubProjectsPanel.projects.fallbackBadge")}
-                          </Badge>
-                        </label>
-                      ))}
-                    </div>
-                  </div>
-                ) : null}
-              </section>
-
-              <Separator />
-
-              {/* ---- Submission behavior ---- */}
-              <section className="space-y-3" aria-labelledby="vulnhub-projects-policy-heading">
-                <SectionHeading
-                  id="vulnhub-projects-policy-heading"
-                  icon={ShieldCheckIcon}
-                  title={t("vulnhubProjectsPanel.policy.title")}
-                  description={t("vulnhubProjectsPanel.policy.description")}
-                />
-
-                <div className="divide-y">
-                  <SettingRow
-                    htmlFor="vulnhub-auto-submit"
-                    title={t("vulnhubProjectsPanel.autoSubmit.label")}
-                    description={t("vulnhubProjectsPanel.autoSubmit.help")}
-                    descriptionId="vulnhub-auto-submit-help"
-                    control={
-                      <Switch
-                        id="vulnhub-auto-submit"
-                        checked={form.autoSubmit}
-                        onCheckedChange={(checked) => updateForm({ autoSubmit: checked })}
-                        disabled={!canEditPolicy}
-                        aria-describedby="vulnhub-auto-submit-help"
-                      />
-                    }
-                  />
-
-                  <SettingRow
-                    htmlFor="vulnhub-block-new"
-                    title={t("vulnhubProjectsPanel.blockNewInRetest.label")}
-                    description={t("vulnhubProjectsPanel.blockNewInRetest.help")}
-                    descriptionId="vulnhub-block-new-help"
-                    control={
-                      <Switch
-                        id="vulnhub-block-new"
-                        checked={form.blockNewInRetest}
-                        onCheckedChange={(checked) => updateForm({ blockNewInRetest: checked })}
-                        disabled={!canEditPolicy}
-                        aria-describedby="vulnhub-block-new-help"
-                      />
-                    }
-                  />
-
-                  <SettingRow
-                    htmlFor="vulnhub-bulk-async"
-                    title={t("vulnhubProjectsPanel.bulkAsync.label")}
-                    description={t("vulnhubProjectsPanel.bulkAsync.help")}
-                    descriptionId="vulnhub-bulk-async-help"
-                    control={
-                      <Switch
-                        id="vulnhub-bulk-async"
-                        checked={form.bulkAsync}
-                        onCheckedChange={(checked) => updateForm({ bulkAsync: checked })}
-                        disabled={!canEditPolicy}
-                        aria-describedby="vulnhub-bulk-async-help"
-                      />
-                    }
-                  />
-
-                  <SettingRow
-                    htmlFor="vulnhub-timeout"
-                    title={t("vulnhubProjectsPanel.timeout.label")}
-                    description={t("vulnhubProjectsPanel.timeout.help")}
-                    descriptionId="vulnhub-timeout-help"
-                    error={timeoutInvalid ? t("vulnhubProjectsPanel.validation.timeout") : undefined}
-                    errorId="vulnhub-timeout-error"
-                    control={
-                      <div className="flex items-center gap-1.5">
-                        <Input
-                          id="vulnhub-timeout"
-                          type="number"
-                          inputMode="numeric"
-                          min={MIN_TIMEOUT_SECONDS}
-                          max={MAX_TIMEOUT_SECONDS}
-                          step={1}
-                          value={form.timeoutSeconds}
-                          onChange={(event) => updateForm({ timeoutSeconds: event.target.value })}
-                          disabled={!canEditPolicy}
-                          aria-invalid={timeoutInvalid || undefined}
-                          aria-describedby={
-                            timeoutInvalid ? "vulnhub-timeout-help vulnhub-timeout-error" : "vulnhub-timeout-help"
-                          }
-                          className="w-24 text-right tabular-nums"
-                        />
-                        <span className="text-muted-foreground text-xs">{t("vulnhubProjectsPanel.timeout.unit")}</span>
-                      </div>
-                    }
-                  />
-                </div>
-
-                {formError ? (
-                  <p
-                    role="alert"
-                    className="flex items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2.5 text-destructive text-sm"
-                  >
-                    <CircleAlertIcon className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-                    <span className="min-w-0 break-all">{formError}</span>
-                  </p>
-                ) : null}
-
-                {restarting ? (
-                  <div
-                    role="status"
-                    aria-live="polite"
-                    className="flex items-start gap-2.5 rounded-lg border border-sky-500/40 bg-sky-500/10 p-3 text-sky-800 dark:text-sky-200"
-                  >
-                    <Loader2Icon className="mt-0.5 size-4 shrink-0 animate-spin" aria-hidden="true" />
-                    <div className="min-w-0 space-y-0.5">
-                      <p className="font-medium text-sm">{t("vulnhubProjectsPanel.restartingTitle")}</p>
-                      <p className="text-xs leading-relaxed">{t("vulnhubProjectsPanel.restartingBody")}</p>
-                    </div>
-                  </div>
-                ) : null}
-
-                {!restarting && restartRequired ? (
-                  <div className="flex flex-col gap-3 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="flex items-start gap-2.5 text-amber-900 dark:text-amber-100">
-                      <TriangleAlertIcon className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-                      <div className="min-w-0 space-y-0.5">
-                        <p className="font-medium text-sm">{t("vulnhubProjectsPanel.restartRequiredTitle")}</p>
-                        <p className="text-xs leading-relaxed">{t("vulnhubProjectsPanel.restartRequiredBody")}</p>
-                      </div>
-                    </div>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      className="shrink-0"
-                      onClick={() => void submit(true)}
-                      disabled={!canEditPolicy || formProblem !== null}
-                    >
-                      <RotateCcwIcon className="size-3.5" aria-hidden="true" />
-                      {t("vulnhubProjectsPanel.restartNow")}
-                    </Button>
-                  </div>
-                ) : null}
-
-                {restartWarning ? (
-                  <Alert variant="destructive" className="border-destructive/40 bg-destructive/5">
-                    <TriangleAlertIcon />
-                    <AlertDescription>{t("vulnhubProjectsPanel.restartWarning")}</AlertDescription>
-                  </Alert>
-                ) : null}
-
-                <div className="flex flex-col gap-3 border-t pt-4 sm:flex-row sm:items-center sm:justify-between">
-                  <div className="flex flex-wrap items-center gap-2 text-xs" aria-live="polite">
-                    {restarting ? (
-                      <span className="inline-flex items-center gap-1.5 text-sky-700 dark:text-sky-300">
-                        <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
-                        {t("vulnhubProjectsPanel.restartingButton")}
-                      </span>
-                    ) : null}
-                    {!restarting && restartRequired ? (
-                      <span className="inline-flex items-center gap-1.5 text-amber-700 dark:text-amber-300">
-                        <Clock3Icon className="size-3.5" aria-hidden="true" />
-                        {t("vulnhubProjectsPanel.savedNeedsRestart")}
-                      </span>
-                    ) : null}
-                    {!restarting && !restartRequired && dirty ? (
-                      <span className="inline-flex items-center gap-1.5 text-amber-700 dark:text-amber-300">
-                        <span className="size-1.5 rounded-full bg-amber-500" aria-hidden="true" />
-                        {t("vulnhubProjectsPanel.unsaved")}
-                      </span>
-                    ) : null}
-                    {!restarting && !restartRequired && !dirty ? (
-                      <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-                        <CheckCircle2Icon className="size-3.5" aria-hidden="true" />
-                        {t("vulnhubProjectsPanel.allSaved")}
-                      </span>
-                    ) : null}
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      onClick={() => void submit(true)}
-                      disabled={!canEditPolicy || formProblem !== null}
-                      title={t("vulnhubProjectsPanel.saveAndRestartHint")}
-                    >
-                      {saveRestartBusy ? (
-                        <Loader2Icon className="size-4 animate-spin" aria-hidden="true" />
-                      ) : (
-                        <RotateCcwIcon className="size-4" aria-hidden="true" />
-                      )}
-                      {saveRestartLabel}
-                    </Button>
-                    <Button type="submit" disabled={!canEditPolicy || !dirty || formProblem !== null}>
-                      {saving === "save" ? (
-                        <Loader2Icon className="size-4 animate-spin" aria-hidden="true" />
-                      ) : (
-                        <SaveIcon className="size-4" aria-hidden="true" />
-                      )}
-                      {saving === "save" ? t("vulnhubProjectsPanel.saving") : t("vulnhubProjectsPanel.save")}
-                    </Button>
-                  </div>
-                </div>
-              </section>
-            </form>
-
-            <Separator />
-
-            {/* ---- Per-task sync project ---- */}
-            <section className="space-y-3" aria-labelledby="vulnhub-projects-tasks-heading">
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <SectionHeading
-                  id="vulnhub-projects-tasks-heading"
-                  icon={LayersIcon}
-                  title={t("vulnhubProjectsPanel.tasks.title")}
-                  description={t("vulnhubProjectsPanel.tasks.description")}
-                />
+              <p className="flex min-w-0 items-start gap-2">
+                <InfoIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                <span className="min-w-0">
+                  {selectedTask
+                    ? t("vulnhubProjectsPanel.selection.selected", { task: selectedTaskLabel })
+                    : t("vulnhubProjectsPanel.selection.none")}
+                </span>
+              </p>
+              {selectedTask ? (
                 <Button
                   type="button"
+                  size="xs"
                   variant="outline"
-                  size="sm"
                   className="shrink-0"
-                  onClick={() => void loadTaskSection()}
-                  disabled={loading || refreshing || busy || anyTaskSaving || tasksLoading || taskProjectsLoading}
-                  title={t("vulnhubProjectsPanel.tasks.reload")}
+                  onClick={() => setSelectedTaskId(null)}
                 >
-                  <RefreshCwIcon
-                    className={cn("size-3.5", (tasksLoading || taskProjectsLoading) && "animate-spin")}
-                    aria-hidden="true"
-                  />
-                  {tasksLoading || taskProjectsLoading
-                    ? t("vulnhubProjectsPanel.tasks.refreshing")
-                    : t("vulnhubProjectsPanel.tasks.reload")}
+                  {t("vulnhubProjectsPanel.selection.cancel")}
                 </Button>
-              </div>
-
-              {scopeDirty && configured ? (
-                <p className="flex items-start gap-1.5 rounded-lg border border-sky-500/30 bg-sky-500/5 px-3 py-2 text-sky-900 text-xs leading-relaxed dark:text-sky-100">
-                  <InfoIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-                  <span>{t("vulnhubProjectsPanel.tasks.unsavedScopeHint")}</span>
-                </p>
               ) : null}
+            </div>
 
-              {configured && authorizedProjectIds.length === 0 && !tasksLoading && !taskProjectsLoading ? (
-                <Alert className="border-amber-500/40 bg-amber-500/10 text-amber-900 dark:text-amber-100 [&>svg]:text-amber-600 dark:[&>svg]:text-amber-300">
-                  <TriangleAlertIcon />
-                  <AlertDescription className="text-amber-900/80 dark:text-amber-100/80">
-                    {t("vulnhubProjectsPanel.tasks.noAuthorized")}
-                  </AlertDescription>
-                </Alert>
-              ) : null}
-
-              {!taskInitialLoading && taskProjectsLoaded && unboundTaskCount > 0 ? (
-                <Alert className="border-amber-500/40 bg-amber-500/10 text-amber-900 dark:text-amber-100 [&>svg]:text-amber-600 dark:[&>svg]:text-amber-300">
-                  <TriangleAlertIcon />
-                  <AlertTitle>{t("vulnhubProjectsPanel.tasks.unboundTitle", { count: unboundTaskCount })}</AlertTitle>
-                  <AlertDescription className="text-amber-900/80 dark:text-amber-100/80">
-                    {t("vulnhubProjectsPanel.tasks.unboundWarning")}
-                  </AlertDescription>
-                </Alert>
-              ) : null}
-
-              {tasksError ? (
-                <Alert variant="destructive" className="border-destructive/40 bg-destructive/5">
-                  <CircleAlertIcon />
-                  <AlertTitle>{t("vulnhubProjectsPanel.tasks.loadFailedTitle")}</AlertTitle>
-                  <AlertDescription className="space-y-2">
-                    <p className="break-all">
-                      {t("vulnhubProjectsPanel.tasks.loadFailed", { message: errorDetail(tasksError, t) })}
-                    </p>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => void loadTaskSection()}
-                      disabled={tasksLoading || taskProjectsLoading || busy || refreshing || anyTaskSaving}
+            <div ref={boardRef} className="relative">
+              <svg
+                aria-hidden="true"
+                data-sync-connectors
+                className="pointer-events-none absolute inset-0 z-10 h-full w-full overflow-visible"
+              >
+                {connectors.map((connector) => {
+                  const color = connector.revoked ? "var(--color-amber-500, #f59e0b)" : "var(--primary, #3b82f6)";
+                  return (
+                    <g
+                      key={connector.key}
+                      data-task-id={connector.taskId}
+                      data-project-id={connector.projectId}
+                      data-revoked={connector.revoked ? "true" : undefined}
                     >
-                      <RefreshCwIcon className={cn("size-3.5", tasksLoading && "animate-spin")} aria-hidden="true" />
-                      {t("vulnhubProjectsPanel.tasks.retry")}
-                    </Button>
-                  </AlertDescription>
-                </Alert>
-              ) : null}
-
-              {taskProjectsError ? (
-                <Alert variant="destructive" className="border-destructive/40 bg-destructive/5">
-                  <CircleAlertIcon />
-                  <AlertTitle>{t("vulnhubProjectsPanel.tasks.mapLoadFailedTitle")}</AlertTitle>
-                  <AlertDescription className="space-y-2">
-                    <p className="break-all">
-                      {t("vulnhubProjectsPanel.tasks.mapLoadFailed", {
-                        message: errorDetail(taskProjectsError, t),
-                      })}
-                    </p>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => void loadTaskSection()}
-                      disabled={tasksLoading || taskProjectsLoading || busy || refreshing || anyTaskSaving}
-                    >
-                      <RefreshCwIcon
-                        className={cn("size-3.5", taskProjectsLoading && "animate-spin")}
-                        aria-hidden="true"
+                      <path
+                        d={connector.path}
+                        fill="none"
+                        style={{ stroke: color }}
+                        strokeWidth={7}
+                        strokeOpacity={0.08}
+                        strokeLinecap="round"
                       />
-                      {t("vulnhubProjectsPanel.tasks.retry")}
-                    </Button>
-                  </AlertDescription>
-                </Alert>
-              ) : null}
+                      <path
+                        d={connector.path}
+                        fill="none"
+                        style={{ stroke: color }}
+                        strokeWidth={2.25}
+                        strokeLinecap="round"
+                        strokeOpacity={connector.revoked ? 0.95 : 0.8}
+                        strokeDasharray={connector.revoked ? "6 5" : undefined}
+                      />
+                      <circle cx={connector.startX} cy={connector.startY} r={3} style={{ fill: color }} />
+                      <circle cx={connector.endX} cy={connector.endY} r={3.5} style={{ fill: color }} />
+                    </g>
+                  );
+                })}
+              </svg>
 
-              {taskInitialLoading ? (
-                <div className="space-y-2 rounded-xl border bg-muted/10 p-3" aria-busy="true">
-                  <p className="flex items-center gap-2 text-muted-foreground text-xs" role="status">
-                    <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
-                    {t("vulnhubProjectsPanel.tasks.loading")}
-                  </p>
-                  {["task-row-1", "task-row-2", "task-row-3"].map((key) => (
-                    <div key={key} className="flex items-center gap-3 py-1.5">
-                      <Skeleton className="h-4 w-1/3" />
-                      <Skeleton className="ml-auto h-8 w-40 rounded-lg" />
-                    </div>
-                  ))}
-                </div>
-              ) : null}
-
-              {!taskInitialLoading && tasks.length === 0 && tasksLoaded && !tasksError ? (
-                <div className="flex flex-col items-center gap-1.5 rounded-xl border border-dashed bg-muted/20 px-4 py-8 text-center">
-                  <LayersIcon className="size-5 text-muted-foreground/60" aria-hidden="true" />
-                  <p className="font-medium text-sm">{t("vulnhubProjectsPanel.tasks.empty")}</p>
-                  <p className="max-w-md text-muted-foreground text-xs leading-relaxed">
-                    {t("vulnhubProjectsPanel.tasks.emptyHint")}
-                  </p>
-                </div>
-              ) : null}
-
-              {!taskInitialLoading && tasks.length > 0 ? (
-                <div className="overflow-hidden rounded-xl border bg-card">
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/20 px-3 py-2 text-muted-foreground text-xs sm:px-4">
-                    <span className="tabular-nums">
-                      {t("vulnhubProjectsPanel.tasks.count", { count: tasks.length })}
+              <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:gap-x-16 xl:gap-x-20">
+                {/* ---- Tasks column ---- */}
+                <section className="min-w-0 space-y-3" aria-labelledby="vulnhub-sync-tasks-heading">
+                  <h3
+                    id="vulnhub-sync-tasks-heading"
+                    className="flex items-center gap-2 font-medium text-sm leading-snug"
+                  >
+                    <span
+                      className="flex size-6 shrink-0 items-center justify-center rounded-md border bg-muted/60 text-muted-foreground"
+                      aria-hidden="true"
+                    >
+                      <LayersIcon className="size-3.5" />
                     </span>
-                    {anyTaskSaving ? (
-                      <span
-                        className="inline-flex items-center gap-1.5 text-sky-700 dark:text-sky-300"
-                        role="status"
-                        aria-live="polite"
-                      >
-                        <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
-                        {t("vulnhubProjectsPanel.tasks.savingRow")}
-                      </span>
-                    ) : null}
-                  </div>
-                  <ul className="m-0 list-none divide-y p-0">
-                    {tasks.map((task) => {
-                      const taskId = String(task.id);
-                      const label = taskDisplayName(task);
-                      const stored = taskProjects[taskId] ?? "";
-                      const draft = taskDrafts[taskId];
-                      const raw = draft ?? stored;
-                      const isStale = raw !== "" && !authorizedProjectIds.includes(raw);
-                      const selected = raw !== "" && !isStale ? raw : "";
-                      const isUnbound = selected === "";
-                      const isRevoked = !isStale && selected !== "" && projectById.size > 0 && !projectById.has(selected);
-                      const rowSaving = Boolean(savingTasks[taskId]);
-                      const selectDisabled = !canEditTask || authorizedProjectIds.length === 0 || rowSaving;
-                      return (
-                        <li
-                          key={task.id}
-                          className="flex flex-col gap-3 px-3 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-4"
-                        >
-                          <div className="flex min-w-0 items-start gap-2.5">
-                            <span
-                              className="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-md border bg-muted/50 text-muted-foreground"
-                              aria-hidden="true"
-                            >
-                              <LayersIcon className="size-3.5" />
-                            </span>
-                            <div className="min-w-0 space-y-1">
-                              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-                                <span
-                                  className="line-clamp-2 break-words font-medium text-sm leading-snug"
-                                  title={label}
-                                >
-                                  {label}
-                                </span>
-                                <StatusBadge domain="task" value={task.status} stopReason={task.stop_reason} dot />
-                              </div>
-                              <p className="text-muted-foreground text-xs tabular-nums">
-                                <span className="font-mono">#{task.id}</span>
-                              </p>
-                            </div>
-                          </div>
+                    <span>{t("vulnhubProjectsPanel.tasks.columnTitle")}</span>
+                    <Badge variant="secondary" className="font-normal text-[11px] tabular-nums">
+                      {tasks.length}
+                    </Badge>
+                  </h3>
 
-                          <div className="flex min-w-0 flex-col gap-1.5 sm:shrink-0 sm:items-end">
-                            <div className="flex items-center gap-2">
-                              <Select
-                                value={selected}
-                                onValueChange={(value) => void changeTaskProject(task, value)}
-                                disabled={selectDisabled}
-                              >
-                                <SelectTrigger
-                                  id={`vulnhub-task-project-${task.id}`}
-                                  className="w-full sm:w-72"
-                                  aria-label={t("vulnhubProjectsPanel.tasks.selectLabel", { task: label })}
-                                  aria-busy={rowSaving || undefined}
-                                >
-                                  <SelectValue placeholder={t("vulnhubProjectsPanel.tasks.unboundPlaceholder")} />
-                                </SelectTrigger>
-                                <SelectContent>
-                                  {authorizedProjectIds.map((projectId) => (
-                                    <SelectItem key={projectId} value={projectId}>
-                                      {projectLabelForId(projectId)}
-                                      {projectById.size > 0 && !projectById.has(projectId)
-                                        ? t("vulnhubProjectsPanel.tasks.revokedSuffix")
-                                        : null}
-                                    </SelectItem>
-                                  ))}
-                                </SelectContent>
-                              </Select>
-                              {rowSaving ? (
+                  {tasks.length === 0 && tasksLoaded && tasksError === null ? (
+                    <div className="flex flex-col items-center gap-1.5 rounded-xl border border-dashed bg-muted/20 px-4 py-10 text-center">
+                      <LayersIcon className="size-5 text-muted-foreground/60" aria-hidden="true" />
+                      <p className="font-medium text-sm">{t("vulnhubProjectsPanel.tasks.empty")}</p>
+                      <p className="max-w-sm text-muted-foreground text-xs leading-relaxed">
+                        {t("vulnhubProjectsPanel.tasks.emptyHint")}
+                      </p>
+                    </div>
+                  ) : null}
+
+                  {tasks.length > 0 ? (
+                    <ul className="m-0 grid list-none gap-2.5 p-0">
+                      {tasks.map((task) => {
+                        const taskId = String(task.id);
+                        const label = taskDisplayName(task);
+                        const projectId = effectiveTaskProjects[taskId] ?? "";
+                        const bound = projectId !== "";
+                        const boundNode = bound ? projectNodeById.get(projectId) : undefined;
+                        const boundRevoked = boundNode?.revoked === true;
+                        const boundLabel = bound ? projectLabelFor(projectId) : "";
+                        const isSelected = selectedTaskId === taskId;
+                        const isBinding = pendingBind?.taskId === taskId;
+                        return (
+                          <li key={task.id}>
+                            <button
+                              type="button"
+                              data-sync-task-id={taskId}
+                              aria-pressed={isSelected}
+                              aria-busy={isBinding || undefined}
+                              disabled={bindLocked}
+                              draggable={!bindLocked}
+                              onClick={() => toggleTaskSelection(taskId)}
+                              onDragStart={(event) => handleTaskDragStart(event, taskId)}
+                              onDragEnd={handleTaskDragEnd}
+                              title={t("vulnhubProjectsPanel.tasks.dragTitle")}
+                              className={cn(
+                                "group flex w-full items-start rounded-xl border bg-card p-3 text-left transition-all outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-70",
+                                isSelected
+                                  ? "border-primary bg-primary/[0.04] ring-2 ring-primary/40"
+                                  : "border-border hover:border-primary/40 hover:bg-muted/30",
+                                isBinding && "cursor-wait",
+                              )}
+                            >
+                              <span className="flex w-full min-w-0 items-start gap-2.5">
                                 <span
-                                  className="inline-flex items-center text-muted-foreground"
-                                  role="status"
-                                  aria-live="polite"
+                                  className="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-md border bg-muted/50 text-muted-foreground"
+                                  aria-hidden="true"
                                 >
-                                  <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
-                                  <span className="sr-only">{t("vulnhubProjectsPanel.tasks.savingRow")}</span>
+                                  <LayersIcon className="size-3.5" />
                                 </span>
+                                <span className="min-w-0 flex-1 space-y-1">
+                                  <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                                    <span
+                                      className="line-clamp-2 break-words font-medium text-sm leading-snug"
+                                      title={label}
+                                    >
+                                      {label}
+                                    </span>
+                                    <StatusBadge domain="task" value={task.status} stopReason={task.stop_reason} dot />
+                                  </span>
+                                  <span className="block text-muted-foreground text-xs tabular-nums">
+                                    <span className="font-mono">#{task.id}</span>
+                                  </span>
+                                  <span
+                                    className={cn(
+                                      "flex items-start gap-1 text-xs leading-relaxed",
+                                      bound
+                                        ? boundRevoked
+                                          ? "text-amber-700 dark:text-amber-400"
+                                          : "text-emerald-700 dark:text-emerald-400"
+                                        : "text-muted-foreground",
+                                    )}
+                                  >
+                                    {bound ? (
+                                      <Link2Icon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                                    ) : (
+                                      <UnlinkIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                                    )}
+                                    <span className="min-w-0 break-words">
+                                      {bound
+                                        ? boundRevoked
+                                          ? t("vulnhubProjectsPanel.tasks.boundRevoked", { project: boundLabel })
+                                          : t("vulnhubProjectsPanel.tasks.boundTo", { project: boundLabel })
+                                        : t("vulnhubProjectsPanel.tasks.unboundHint")}
+                                    </span>
+                                    {isBinding ? (
+                                      <span
+                                        className="ml-1 inline-flex shrink-0 items-center text-muted-foreground"
+                                        role="status"
+                                        aria-live="polite"
+                                      >
+                                        <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
+                                        <span className="sr-only">{t("vulnhubProjectsPanel.tasks.savingRow")}</span>
+                                      </span>
+                                    ) : null}
+                                  </span>
+                                </span>
+                              </span>
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  ) : null}
+                </section>
+
+                {/* ---- Projects column ---- */}
+                <section className="min-w-0 space-y-3" aria-labelledby="vulnhub-sync-projects-heading">
+                  <h3
+                    id="vulnhub-sync-projects-heading"
+                    className="flex items-center gap-2 font-medium text-sm leading-snug"
+                  >
+                    <span
+                      className="flex size-6 shrink-0 items-center justify-center rounded-md border bg-muted/60 text-muted-foreground"
+                      aria-hidden="true"
+                    >
+                      <FolderKanbanIcon className="size-3.5" />
+                    </span>
+                    <span>{t("vulnhubProjectsPanel.projects.columnTitle")}</span>
+                    <Badge variant="secondary" className="font-normal text-[11px] tabular-nums">
+                      {projectNodes.length}
+                    </Badge>
+                  </h3>
+
+                  <p className="flex items-start gap-1.5 rounded-lg border border-dashed bg-muted/20 px-3 py-2 text-muted-foreground text-xs leading-relaxed">
+                    <InfoIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                    <span>{t("vulnhubProjectsPanel.rules.defaultsHint")}</span>
+                  </p>
+
+                  {projectNodes.length === 0 && projectsLoaded && projectsError === null ? (
+                    <div className="flex flex-col items-center gap-1.5 rounded-xl border border-dashed bg-muted/20 px-4 py-10 text-center">
+                      <FolderKanbanIcon className="size-5 text-muted-foreground/60" aria-hidden="true" />
+                      <p className="font-medium text-sm">{t("vulnhubProjectsPanel.projects.empty")}</p>
+                      <p className="max-w-sm text-muted-foreground text-xs leading-relaxed">
+                        {t("vulnhubProjectsPanel.projects.emptyHint")}
+                      </p>
+                    </div>
+                  ) : null}
+
+                  {projectNodes.length > 0 ? (
+                    <ul className="m-0 grid list-none gap-2.5 p-0">
+                      {projectNodes.map((node) => {
+                        const project = node.project;
+                        const name = (project?.name || "").trim();
+                        const code = (project?.code || "").trim();
+                        const title = node.revoked ? node.id : name || code || node.id;
+                        const showCode = !node.revoked && code !== "" && code !== title && code !== node.id;
+                        const phaseRaw = (project?.phase || project?.project_phase || "").trim();
+                        const statusRaw = (project?.status || "").trim();
+                        const primaryState = node.revoked ? "" : phaseLabel(phaseRaw || statusRaw, t);
+                        const secondaryState =
+                          !node.revoked &&
+                          phaseRaw !== "" &&
+                          statusRaw !== "" &&
+                          statusRaw.toLowerCase() !== phaseRaw.toLowerCase()
+                            ? phaseLabel(statusRaw, t)
+                            : "";
+                        const isSelectedProject = selectedTask !== null && selectedTaskProjectId === node.id;
+                        const isDropTarget = dragOverProjectId === node.id && !node.revoked;
+                        const savedRule = resolveProjectRule(projectSync, node.id);
+                        const draft = ruleDrafts[node.id];
+                        const currentDraft = draft ?? draftFromRule(savedRule);
+                        const timeoutSeconds = parseTimeoutSeconds(currentDraft.timeoutSeconds);
+                        const timeoutInvalid = timeoutSeconds === null;
+                        const ruleDirty = draft !== undefined && !sameRuleDraft(draft, savedRule);
+                        const ruleSaving = savingRule === node.id;
+                        const ruleInputsDisabled = savingRule !== null || refreshing || loading;
+                        const saveDisabled = ruleLocked || !draft || !ruleDirty || timeoutInvalid;
+                        const ruleError = ruleErrors[node.id];
+
+                        let cardTone = "border-border";
+                        if (node.revoked) {
+                          cardTone = "border-amber-500/50 bg-amber-500/[0.04]";
+                        } else if (isDropTarget) {
+                          cardTone = "border-primary bg-primary/[0.06] ring-2 ring-primary/50";
+                        } else if (selectedTask !== null) {
+                          cardTone = isSelectedProject
+                            ? "border-primary bg-primary/[0.04] ring-2 ring-primary/40"
+                            : "border-primary/40 hover:border-primary/70 hover:bg-primary/[0.03]";
+                        }
+
+                        return (
+                          <li
+                            key={node.id}
+                            data-sync-project-id={node.id}
+                            onDragOver={(event) => handleProjectDragOver(event, node)}
+                            onDragLeave={(event) => handleProjectDragLeave(event, node)}
+                            onDrop={(event) => handleProjectDrop(event, node)}
+                            onClick={(event) => handleProjectCardClick(event, node)}
+                            className={cn("relative rounded-xl border bg-card p-3 transition-all", cardTone)}
+                          >
+                            <div className="flex items-start gap-2">
+                              <button
+                                type="button"
+                                disabled={bindLocked}
+                                onClick={() => activateProject(node)}
+                                aria-label={
+                                  selectedTask !== null && !node.revoked
+                                    ? t("vulnhubProjectsPanel.selection.connectLabel", {
+                                        task: selectedTaskLabel,
+                                        project: title,
+                                      })
+                                    : t("vulnhubProjectsPanel.projects.nodeAriaLabel", { project: title })
+                                }
+                                className="flex min-w-0 flex-1 items-start gap-2.5 rounded-lg text-left outline-none transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-70"
+                              >
+                                <span
+                                  className={cn(
+                                    "mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-md border",
+                                    node.revoked
+                                      ? "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                                      : "bg-muted/50 text-muted-foreground",
+                                  )}
+                                  aria-hidden="true"
+                                >
+                                  {node.revoked ? (
+                                    <ShieldAlertIcon className="size-3.5" />
+                                  ) : (
+                                    <FolderKanbanIcon className="size-3.5" />
+                                  )}
+                                </span>
+                                <span className="min-w-0 flex-1 space-y-1">
+                                  <span className="flex flex-wrap items-center gap-1.5">
+                                    <span className="break-all font-medium text-sm leading-snug">{title}</span>
+                                    {primaryState !== "" ? (
+                                      <Badge variant="secondary" className="font-normal text-[10px]">
+                                        {primaryState}
+                                      </Badge>
+                                    ) : null}
+                                    {secondaryState !== "" ? (
+                                      <Badge variant="outline" className="font-normal text-[10px]">
+                                        {secondaryState}
+                                      </Badge>
+                                    ) : null}
+                                    {node.revoked ? (
+                                      <Badge
+                                        variant="outline"
+                                        className="border-amber-500/50 bg-amber-500/10 font-normal text-[10px] text-amber-700 dark:text-amber-300"
+                                      >
+                                        {t("vulnhubProjectsPanel.projects.revokedBadge")}
+                                      </Badge>
+                                    ) : null}
+                                  </span>
+                                  <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-muted-foreground text-xs">
+                                    {showCode ? <code className="font-mono">{code}</code> : null}
+                                    {showCode ? <span aria-hidden="true">·</span> : null}
+                                    <span className="truncate font-mono text-[11px]" title={node.id}>
+                                      {node.id}
+                                    </span>
+                                  </span>
+                                </span>
+                              </button>
+
+                              {isDropTarget ? (
+                                <Badge variant="default" className="shrink-0 font-normal text-[10px]">
+                                  {t("vulnhubProjectsPanel.projects.dropBadge")}
+                                </Badge>
+                              ) : null}
+                              {!isDropTarget && selectedTask !== null && !node.revoked ? (
+                                <Badge
+                                  variant={isSelectedProject ? "secondary" : "outline"}
+                                  className="shrink-0 font-normal text-[10px]"
+                                >
+                                  {isSelectedProject
+                                    ? t("vulnhubProjectsPanel.projects.connectedBadge")
+                                    : t("vulnhubProjectsPanel.projects.connectBadge")}
+                                </Badge>
                               ) : null}
                             </div>
-                            {isStale ? (
-                              <p className="max-w-72 text-amber-700 text-xs leading-relaxed sm:text-right dark:text-amber-400">
-                                {t("vulnhubProjectsPanel.tasks.staleHint")}
+
+                            {node.revoked ? (
+                              <p className="mt-2 flex items-start gap-1.5 rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-amber-900 text-xs leading-relaxed dark:text-amber-100">
+                                <ShieldAlertIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                                <span>{t("vulnhubProjectsPanel.projects.revokedNote")}</span>
                               </p>
                             ) : null}
-                            {isRevoked ? (
-                              <p className="max-w-72 text-amber-700 text-xs leading-relaxed sm:text-right dark:text-amber-400">
-                                {t("vulnhubProjectsPanel.tasks.revokedHint")}
+
+                            {!node.revoked && projectSyncLoaded ? (
+                              <form
+                                noValidate
+                                onSubmit={(event) => {
+                                  event.preventDefault();
+                                  void saveProjectRule(node.id);
+                                }}
+                                onClick={(event) => event.stopPropagation()}
+                                className="mt-3 space-y-2.5 rounded-lg border bg-muted/20 p-3"
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <p className="font-medium text-xs">{t("vulnhubProjectsPanel.rules.title")}</p>
+                                  {ruleDirty ? (
+                                    <span className="inline-flex items-center gap-1 text-amber-700 text-[11px] dark:text-amber-300">
+                                      <span className="size-1.5 rounded-full bg-amber-500" aria-hidden="true" />
+                                      {t("vulnhubProjectsPanel.rules.unsaved")}
+                                    </span>
+                                  ) : null}
+                                </div>
+
+                                <RuleSwitchRow
+                                  id={`vulnhub-rule-auto-${node.id}`}
+                                  label={t("vulnhubProjectsPanel.rules.autoSubmit.label")}
+                                  description={t("vulnhubProjectsPanel.rules.autoSubmit.help")}
+                                  checked={currentDraft.autoSubmit}
+                                  disabled={ruleInputsDisabled}
+                                  onCheckedChange={(checked) => updateRuleDraft(node.id, { autoSubmit: checked })}
+                                />
+
+                                <RuleSwitchRow
+                                  id={`vulnhub-rule-bulk-${node.id}`}
+                                  label={t("vulnhubProjectsPanel.rules.bulkAsync.label")}
+                                  description={t("vulnhubProjectsPanel.rules.bulkAsync.help")}
+                                  checked={currentDraft.bulkAsync}
+                                  disabled={ruleInputsDisabled}
+                                  onCheckedChange={(checked) => updateRuleDraft(node.id, { bulkAsync: checked })}
+                                />
+
+                                <div className="space-y-1.5">
+                                  <div className="flex flex-wrap items-end justify-between gap-2">
+                                    <div className="min-w-0 space-y-1">
+                                      <Label
+                                        htmlFor={`vulnhub-rule-timeout-${node.id}`}
+                                        className="font-medium text-xs leading-snug"
+                                      >
+                                        {t("vulnhubProjectsPanel.rules.timeout.label")}
+                                      </Label>
+                                      <div className="flex items-center gap-1.5">
+                                        <Input
+                                          id={`vulnhub-rule-timeout-${node.id}`}
+                                          type="number"
+                                          inputMode="numeric"
+                                          min={MIN_TIMEOUT_SECONDS}
+                                          max={MAX_TIMEOUT_SECONDS}
+                                          step={1}
+                                          value={currentDraft.timeoutSeconds}
+                                          onChange={(event) =>
+                                            updateRuleDraft(node.id, {
+                                              timeoutSeconds: event.target.value,
+                                            })
+                                          }
+                                          disabled={ruleInputsDisabled}
+                                          aria-invalid={timeoutInvalid || undefined}
+                                          aria-describedby={
+                                            timeoutInvalid
+                                              ? `vulnhub-rule-timeout-help-${node.id} vulnhub-rule-timeout-error-${node.id}`
+                                              : `vulnhub-rule-timeout-help-${node.id}`
+                                          }
+                                          className="h-8 w-24 text-right tabular-nums"
+                                        />
+                                        <span className="text-muted-foreground text-xs">
+                                          {t("vulnhubProjectsPanel.rules.timeout.unit")}
+                                        </span>
+                                      </div>
+                                    </div>
+                                    <Button
+                                      type="submit"
+                                      size="sm"
+                                      variant="outline"
+                                      disabled={saveDisabled}
+                                      className="shrink-0"
+                                    >
+                                      {ruleSaving ? (
+                                        <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
+                                      ) : (
+                                        <SaveIcon className="size-3.5" aria-hidden="true" />
+                                      )}
+                                      {ruleSaving
+                                        ? t("vulnhubProjectsPanel.rules.saving")
+                                        : t("vulnhubProjectsPanel.rules.save")}
+                                    </Button>
+                                  </div>
+                                  <p
+                                    id={`vulnhub-rule-timeout-help-${node.id}`}
+                                    className="text-muted-foreground text-[11px] leading-relaxed"
+                                  >
+                                    {t("vulnhubProjectsPanel.rules.timeout.help")}
+                                  </p>
+                                  {timeoutInvalid ? (
+                                    <p
+                                      id={`vulnhub-rule-timeout-error-${node.id}`}
+                                      role="alert"
+                                      className="text-destructive text-xs leading-relaxed"
+                                    >
+                                      {t("vulnhubProjectsPanel.validation.timeout")}
+                                    </p>
+                                  ) : null}
+                                </div>
+
+                                {ruleError ? (
+                                  <p
+                                    role="alert"
+                                    className="break-words rounded-md border border-destructive/30 bg-destructive/5 px-2 py-1.5 text-destructive text-xs leading-relaxed"
+                                  >
+                                    {ruleError}
+                                  </p>
+                                ) : null}
+                              </form>
+                            ) : null}
+
+                            {!node.revoked && !projectSyncLoaded ? (
+                              <p className="mt-2 text-muted-foreground text-xs leading-relaxed">
+                                {t("vulnhubProjectsPanel.projects.rulesUnavailable")}
                               </p>
                             ) : null}
-                            {!isStale && isUnbound && authorizedProjectIds.length > 0 ? (
-                              <p className="max-w-72 text-muted-foreground text-xs leading-relaxed sm:text-right">
-                                {t("vulnhubProjectsPanel.tasks.pickProjectHint")}
-                              </p>
-                            ) : null}
-                          </div>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                </div>
-              ) : null}
-            </section>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  ) : null}
+                </section>
+              </div>
+            </div>
 
             {lastLoadedAt !== null ? (
               <p className="text-muted-foreground text-xs tabular-nums">
