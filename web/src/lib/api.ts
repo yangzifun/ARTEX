@@ -142,10 +142,6 @@ import type {
   VulnhubSubmissionList,
   VulnhubSubmitResult,
   VulnhubTestResult,
-  VulnhubVulnDetailResult,
-  VulnhubVulnEvidenceList,
-  VulnhubVulnList,
-  VulnhubVulnListParams,
   WorkspaceFile,
   WorkspaceListing,
 } from "@/lib/types";
@@ -1415,30 +1411,7 @@ export const api = {
   testVulnhub: (projectId?: string) => post<VulnhubTestResult>("/vulnhub/test", projectId ? { projectId } : {}),
   clearVulnhubHalt: () => post<{ ok: boolean; cleared: boolean }>("/vulnhub/halt/clear", {}),
 
-  // ---- 峰巢漏洞：只读获取（不限本地 findings）＋ 提交/批量/状态 ----
-  vulnhubVulns: (params: VulnhubVulnListParams = {}) => {
-    const qs = new URLSearchParams();
-    if (params.projectId) qs.set("projectId", params.projectId);
-    if (params.page !== undefined) qs.set("page", String(params.page));
-    if (params.pageSize !== undefined) qs.set("pageSize", String(params.pageSize));
-    if (params.q) qs.set("q", params.q);
-    if (params.severity) qs.set("severity", params.severity);
-    if (params.status) qs.set("status", params.status);
-    if (params.flowState) qs.set("flowState", params.flowState);
-    const suffix = qs.toString() ? `?${qs.toString()}` : "";
-    return get<VulnhubVulnList>(`/vulnhub/vulns${suffix}`).then((r) => ({
-      ...r,
-      items: arr(r?.items),
-      total: Number.isFinite(r?.total) ? Number(r.total) : arr(r?.items).length,
-    }));
-  },
-  vulnhubVuln: (vulnId: string) =>
-    get<VulnhubVulnDetailResult>(`/vulnhub/vulns/${encodeURIComponent(vulnId)}`),
-  vulnhubVulnEvidences: (vulnId: string) =>
-    get<VulnhubVulnEvidenceList>(`/vulnhub/vulns/${encodeURIComponent(vulnId)}/evidences`).then((r) => ({
-      ...r,
-      items: arr(r?.items),
-    })),
+  // ---- 峰巢提交（ARTEX 发现 → 峰巢）与本地提交记录/状态 ----
   vulnhubSubmissions: (params: { findingId?: number; projectId?: string; limit?: number } = {}) => {
     const qs = new URLSearchParams();
     if (params.findingId !== undefined) qs.set("findingId", String(params.findingId));

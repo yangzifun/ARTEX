@@ -2453,61 +2453,6 @@ export interface VulnhubSubmitResult {
   warnings?: string[];
 }
 
-export interface VulnhubVulnSummary {
-  id: string;
-  code?: string;
-  title?: string;
-  severity?: string;
-  location?: string;
-  externalId?: string;
-  vulnType?: string;
-  status?: string;
-  flowState?: string;
-  dedup?: string;
-  idempotent?: boolean;
-  projectId?: string;
-}
-
-export interface VulnhubVulnDetail extends VulnhubVulnSummary {
-  project?: { id?: string; name?: string; code?: string; status?: string };
-  [key: string]: unknown;
-}
-
-export interface VulnhubVulnListParams {
-  projectId?: string;
-  page?: number;
-  pageSize?: number;
-  q?: string;
-  severity?: string;
-  status?: string;
-  flowState?: string;
-}
-
-export interface VulnhubVulnList {
-  ok: boolean;
-  items: VulnhubVulnSummary[];
-  total: number;
-  page?: number;
-  pageSize?: number;
-  project_id?: string;
-}
-
-export interface VulnhubVulnDetailResult {
-  ok: boolean;
-  vuln: VulnhubVulnDetail;
-  vuln_id?: string;
-  project_id?: string;
-  project_verified?: boolean;
-}
-
-export interface VulnhubVulnEvidenceList {
-  ok: boolean;
-  items: Array<Record<string, unknown>>;
-  total?: number;
-  project_id?: string;
-  vuln_id?: string;
-}
-
 export interface VulnhubBulkItem {
   index?: number;
   kind?: string;
