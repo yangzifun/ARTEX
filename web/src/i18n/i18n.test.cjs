@@ -143,6 +143,7 @@ test("migrated pages reference existing keys and contain no hardcoded Chinese di
     "app/(main)/system/settings/_components/backup-card.tsx",
     "app/(main)/system/settings/_components/basic-auth-card.tsx",
     "app/(main)/system/settings/_components/update-card.tsx",
+    "app/(main)/system/settings/_components/vulnhub-card.tsx",
     "app/(main)/_components/egress-ip-banner.tsx",
   ];
   for (const file of files) {

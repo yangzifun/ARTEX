@@ -2228,3 +2228,155 @@ export interface ProxyRoutesState {
   containers: ContainerRouteStatusItem[];
   gateway: TransparentGatewayStatus;
 }
+
+// ---- VulnHub (峰巢) integration settings & runtime status ----
+
+/** GET /api/vulnhub/settings — the service key itself is never returned. */
+export interface VulnhubSettings {
+  ok?: boolean;
+  configured: boolean;
+  config_path: string;
+  base_url: string;
+  api_key_set: boolean;
+  /** Display-safe hint (usually the last characters of the key). */
+  api_key_hint: string;
+  project_ids: string[];
+  default_project_id: string;
+  instance_id: string;
+  auto_submit: boolean;
+  block_new_in_retest: boolean;
+  bulk_async: boolean;
+  scope_guard: boolean;
+  timeout_seconds: number;
+  /** Non-empty ARTEX_VULNHUB_* environment variable names that override file values. */
+  env_overrides: string[];
+  auth_header_set: boolean;
+  config_error?: string;
+}
+
+/**
+ * PUT /api/vulnhub/settings body. Every field is optional on the server (missing
+ * fields keep the file value); the card always sends the full replace payload.
+ */
+export interface VulnhubSettingsUpdate {
+  base_url: string;
+  /** Omit or leave blank to keep the saved key; only send a value when rotating. */
+  api_key?: string;
+  project_ids: string[];
+  default_project_id: string;
+  instance_id: string;
+  auto_submit: boolean;
+  block_new_in_retest: boolean;
+  bulk_async: boolean;
+  scope_guard: boolean;
+  timeout_seconds: number;
+  restart?: boolean;
+}
+
+export interface VulnhubSettingsSaveResult {
+  ok: boolean;
+  saved: boolean;
+  restart_required: boolean;
+  restart_requested: boolean;
+  settings: VulnhubSettings;
+}
+
+export interface VulnhubProject {
+  id: string;
+  code: string;
+  name: string;
+  status: string;
+  project_phase?: string;
+  phase?: string;
+}
+
+export interface VulnhubProjectList {
+  ok: boolean;
+  items: VulnhubProject[];
+  total: number;
+}
+
+/** Process-local heartbeat loop snapshot embedded in GET /api/vulnhub/status. */
+export interface VulnhubHeartbeat {
+  running: boolean;
+  version?: string;
+  egress_ip?: string;
+  /** Go zero times (0001-01-01T00:00:00Z) may be present; treat as "never". */
+  last_attempt_at?: string;
+  last_success_at?: string;
+  last_error?: string;
+  last_error_at?: string;
+  consecutive_failures?: number;
+  halted?: boolean;
+  client_id?: string;
+  client_name?: string;
+  server_time?: string;
+}
+
+export interface VulnhubScopeGuardStatus {
+  active: boolean;
+  allowed_entries?: number;
+  summary?: string;
+}
+
+export interface VulnhubHalt {
+  code?: string;
+  message?: string;
+  at?: string;
+}
+
+export interface VulnhubCounts {
+  total?: number;
+  submitted?: number;
+  blocked?: number;
+  failed?: number;
+  conflict?: number;
+  halted?: number;
+  submitting?: number;
+}
+
+/** GET /api/vulnhub/status. Every field besides `configured` is optional. */
+export interface VulnhubStatus {
+  configured: boolean;
+  base_url?: string;
+  api_key_hint?: string;
+  project_ids?: string[] | null;
+  default_project_id?: string;
+  instance_id?: string;
+  auto_submit?: boolean;
+  block_new_in_retest?: boolean;
+  bulk_async?: boolean;
+  scope_guard_enabled?: boolean;
+  timeout_seconds?: number;
+  heartbeat?: VulnhubHeartbeat | null;
+  scope_guard?: VulnhubScopeGuardStatus | null;
+  halted?: boolean;
+  halt?: VulnhubHalt | null;
+  counts?: VulnhubCounts | null;
+  config_error?: string;
+  halt_error?: string;
+}
+
+export interface VulnhubActor {
+  type?: string;
+  userId?: string;
+  username?: string;
+  name?: string;
+  scopes?: string[];
+}
+
+export interface VulnhubTestProject {
+  id?: string;
+  code?: string;
+  name?: string;
+  status?: string;
+  project_phase?: string;
+  phase?: string;
+}
+
+/** POST /api/vulnhub/test response. */
+export interface VulnhubTestResult {
+  ok: boolean;
+  actor?: VulnhubActor;
+  project?: VulnhubTestProject;
+}

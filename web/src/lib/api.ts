@@ -130,6 +130,13 @@ import type {
   UpdateCheck,
   UpdateSettings,
   UsageStats,
+  VulnhubProject,
+  VulnhubProjectList,
+  VulnhubSettings,
+  VulnhubSettingsSaveResult,
+  VulnhubSettingsUpdate,
+  VulnhubStatus,
+  VulnhubTestResult,
   WorkspaceFile,
   WorkspaceListing,
 } from "@/lib/types";
@@ -375,6 +382,16 @@ const arr = <T>(x: T[] | null | undefined): T[] => x ?? [];
 // consumers safe across initial load, import, and health-check refreshes.
 function normalizeProxyPool<T extends { entries: ProxyPoolEntry[]; switch_log: ProxySwitchLog[] }>(pool: T): T {
   return { ...pool, entries: arr(pool.entries), switch_log: arr(pool.switch_log) };
+}
+
+// The Go handler always serializes these as [] (never null), but keep older or
+// partially mocked responses from crashing the settings form.
+function normalizeVulnhubSettings(settings: VulnhubSettings): VulnhubSettings {
+  return {
+    ...settings,
+    project_ids: arr(settings.project_ids),
+    env_overrides: arr(settings.env_overrides),
+  };
 }
 
 const tq = (task?: string, sep: "?" | "&" = "?") => (task ? `${sep}task=${encodeURIComponent(task)}` : "");
@@ -1365,6 +1382,25 @@ export const api = {
   setBasicAuthSettings: (settings: { enabled: boolean; username: string; password: string }) =>
     put<{ enabled: boolean; username: string; password_set: boolean }>("/settings/basic-auth", settings),
   setSettings: (patch: Partial<Settings>) => put<Settings>(`/settings`, patch),
+
+  // ---- 峰巢（VulnHub）对接设置 ----
+  // The service key is write-only: GET/PUT responses only carry api_key_hint.
+  vulnhubSettings: () => get<VulnhubSettings>("/vulnhub/settings").then(normalizeVulnhubSettings),
+  // Full replace payload; api_key is omitted when the user leaves it blank (keep the saved key).
+  saveVulnhubSettings: (update: VulnhubSettingsUpdate) =>
+    put<VulnhubSettingsSaveResult>("/vulnhub/settings", update).then((result) =>
+      result?.settings ? { ...result, settings: normalizeVulnhubSettings(result.settings) } : result,
+    ),
+  // Only projects granted to the configured service key are returned.
+  vulnhubProjects: () =>
+    get<VulnhubProjectList>("/vulnhub/projects").then((r) => {
+      const items: VulnhubProject[] = arr(r?.items);
+      return { ok: r?.ok !== false, items, total: Number.isFinite(r?.total) ? Number(r.total) : items.length };
+    }),
+  vulnhubStatus: () => get<VulnhubStatus>("/vulnhub/status"),
+  // projectId is optional; the backend falls back to the default/single project.
+  testVulnhub: (projectId?: string) => post<VulnhubTestResult>("/vulnhub/test", projectId ? { projectId } : {}),
+  clearVulnhubHalt: () => post<{ ok: boolean; cleared: boolean }>("/vulnhub/halt/clear", {}),
 
   // ---- MCP 服务端（ARTEX 对外暴露的 /mcp）：开关、访问令牌、调用审计 ----
   mcpServerSettings: () => get<McpServerSettings>("/mcp-server/settings"),

@@ -43,6 +43,20 @@
 - **测试**：新增客户端/服务端 parity 测试（tickets 20、chain 20+、evidence 26、bulk 34 等，fake/httptest 无 PG）；`go build ./...`、`go vet ./client/vulnhub ./server` 通过；`go test ./client/vulnhub -count=1` 全绿；`go test ./server -run 'Vulnhub|...' -count=1` 全绿（含原 retest/heartbeat/scope/prompt/update 回归）。
 - **未做/边界**：TSF 的「回调成功后自动进入 DSH 会话」「Insight/Review/AI reproduce」不照搬（ARTEX 独立任务模型）；ticket 状态更新/分配过滤未暴露 HTTP（SDK `UpdateTicketStatus` 已有）；bulk 无后台 job 结果回写；evidence 删除/unlink 未做；无真实 PG E2E；无前端 UI。
 
+### 系统设置 → 「峰巢对接」独立子页面（2026-12-24）
+
+- **前端（系统配置 → 峰巢对接）**：`web/src/app/(main)/system/settings/page.tsx` 新增目录项 `vulnhub`（`峰巢对接` / VulnHub integration，`PlugZapIcon`，位于「安全与接入」之后；支持 `#vulnhub` 深链与设置搜索关键词 `settings.keywords.vulnhub`）；新增 `_components/vulnhub-card.tsx`。
+  - 状态卡：已配置/未配置、online/offline（heartbeat）、halted 提示 + 「解除熔断」、范围守卫 active/allowed_entries/summary、heartbeat version/时间/egress IP、项目数、config path；「测试连接」调用 `/vulnhub/test` 并显示 actor/project/scopes。
+  - 连接表单：峰巢地址、服务密钥（password 输入；回显仅 `api_key_hint`，留空=保持原密钥，不落日志/不 hydrate）、实例 ID；`env_overrides` 列表警告。
+  - 项目授权：从 `GET /api/vulnhub/projects` 加载当前密钥已授权项目（name/code/status 复选卡片，全选/清空；列表失败时回退保留已存 ID）；默认项目下拉（仅已选项目，校验一致性）；说明新增授权需到峰巢 API 管理。
+  - 行为开关：自动提交初测、复测期禁止新发现、批量异步、项目范围硬守卫、超时秒数（1–300）。
+  - 保存：`保存设置`（restart:false）→ 返回 `restart_required` 时显示「需重启 ARTEX 生效」横幅与按钮；`保存并重启`（restart:true）→ 轮询 `/api/health` + settings 直到恢复（≤60s），失败提示；dirty 跟踪/按钮禁用/加载错误态；全部文案 zh/en 走 i18n（153 新 key）。
+- **后端**：新增 `server/vulnhub_settings.go`：`GET/PUT /api/vulnhub/settings`、`GET /api/vulnhub/projects`（JWT 本地保护，已在 `registerVulnhub` 注册）；`client/vulnhub/projects.go` 的 `ListProjects`（`GET /projects?pageSize=100&page=N` 分页）。
+  - 设置读取返回 effective 值 + `api_key_set/api_key_hint`（**永不返回 apiKey**）+ `env_overrides`（仅环境变量名）+ `auth_header_set`；PUT 校验后原子写 `config.Path()` 顶层 `vulnhub` 块（temp+fsync+rename、0600；保留 database/task_user_agents/未知顶层及嵌套键）；空白 apiKey 保留旧值，新 key 必须 `vh_at_` 16–256 字符；project_ids 去重/顺序/≤500；default 必须属于 project_ids；timeout 1–300。
+  - `restart_required`：仅 base_url / apiKey / project_ids / 生效 scope_guard 变化为 true（heartbeat/scope 循环启动时读配置）；`restart:true` 保存成功后 300ms 调用 `requestRestart()`（main 退出 75，由 systemd 拉起）。
+  - **修复**：`client/vulnhub.Status` 改用 `POST /artex/heartbeat` 并映射为 ARTEX actor（平台 `/auth/me` 仅 JWT，服务密钥恒 401，之前「测试连接」会 502）；`restart_required` 对 base_url 做归一化比较（保存未改动的设置不再误报需重启）。
+- **测试/构建**：`client/vulnhub` 全绿（含 ListProjects 6 项）；`server -run 'Vulnhub|SelfUpdateDisabled|...'` 全绿（含 settings 16 项：round-trip/掩码/未知键保留/0600/验证/重启语义/项目分页）；`i18n.test.cjs` 14/14；`npx tsc --noEmit` 0；`NEXT_EXPORT=1 npx next build` 0（36 静态页）；`go build ./...`、`go vet` 0。注：`npm run test:i18n` 仍有一个干净基线可复现的既有 `screen-pages` intelligence 用例失败（与本次无关）。
+
 ## [0.3.43] - 2026-12-23
 
 ### 安全合规

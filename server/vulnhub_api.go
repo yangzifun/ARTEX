@@ -28,6 +28,11 @@ func (s *Server) registerVulnhub(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/vulnhub/status", s.vulnhubStatus)
 	mux.HandleFunc("POST /api/vulnhub/test", s.vulnhubTest)
 	mux.HandleFunc("POST /api/vulnhub/halt/clear", s.vulnhubClearHalt)
+	// System settings → 峰巢对接: effective settings GET/PUT (config.json) and
+	// the read-only project picker. All inherit the JWT admin middleware.
+	mux.HandleFunc("GET /api/vulnhub/settings", s.vulnhubSettingsGet)
+	mux.HandleFunc("PUT /api/vulnhub/settings", s.vulnhubSettingsPut)
+	mux.HandleFunc("GET /api/vulnhub/projects", s.vulnhubProjects)
 	// TSF-parity workbench routes: tickets/callback, chains, evidences, bulk/pull.
 	s.registerVulnhubTickets(mux)
 	s.registerVulnhubChains(mux)
