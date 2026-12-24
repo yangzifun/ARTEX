@@ -7,24 +7,23 @@ import Link from "next/link";
 import {
   ArrowUpRightIcon,
   BugIcon,
-  CircleAlertIcon,
+  CheckCircle2Icon,
   EyeIcon,
   HistoryIcon,
   InfoIcon,
-  PlugZapIcon,
   RefreshCwIcon,
-  RotateCcwIcon,
-  SearchIcon,
+  SendIcon,
   Settings2Icon,
+  ShieldCheckIcon,
   TriangleAlertIcon,
 } from "lucide-react";
 
-import { TablePagination } from "@/components/table-pagination";
+import { StatusBadge } from "@/components/status-badge";
+import { VulnhubFindingStateDialog, vulnhubStateBadgeClass, vulnhubStateLabel } from "@/components/vulnhub-finding-state-dialog";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
-import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -32,35 +31,16 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { localizedError } from "@/i18n/errors";
 import { useLiveTranslation } from "@/i18n/use-live-translation";
 import { api } from "@/lib/api";
-import type { VulnhubProject, VulnhubStatus, VulnhubSubmission, VulnhubVulnSummary } from "@/lib/types";
+import type { Finding, Severity, VulnhubStatus, VulnhubSubmission } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-import { VulnDetailDialog } from "./_components/vuln-detail-dialog";
-import {
-  FlowStateBadge,
-  SEVERITY_VALUES,
-  SeverityBadge,
-  SubmissionStateBadge,
-  VerificationBadge,
-  VULN_FLOW_STATE_VALUES,
-  VULN_STATUS_VALUES,
-  VulnStatusBadge,
-} from "./_components/vulnhub-badges";
+type SyncTab = "submitted" | "records";
 
-type TabKey = "remote" | "submissions";
-
-const REMOTE_TAB: TabKey = "remote";
-const SUBMISSIONS_TAB: TabKey = "submissions";
-const ALL_VALUE = "all";
-/** Radix Select cannot use an empty string as an item value. */
-const SERVER_DEFAULT_PROJECT = "__server_default_project__";
-const DEFAULT_PAGE_SIZE = 20;
-const PAGE_SIZE_OPTIONS = [10, 20, 50];
-/** Backend caps the submissions list; match the limit used by the page. */
-const SUBMISSION_LIMIT = 200;
+const SUBMITTED_TAB: SyncTab = "submitted";
+const RECORDS_TAB: SyncTab = "records";
+const SUBMISSION_LIMIT = 500;
 const EMPTY_VALUE = "—";
 
-/** Go zero times (0001-01-01T00:00:00Z) are serialized for unset timestamps. */
 function parseServerTime(value?: string | null): number | null {
   if (!value) return null;
   const ms = Date.parse(value);
@@ -84,6 +64,36 @@ function formatTimestamp(value: string | number | null | undefined, locale: stri
   } catch {
     return new Date(ms).toISOString();
   }
+}
+
+function normalizeSeverity(value?: string | null): Severity | null {
+  const s = (value ?? "").trim().toLowerCase();
+  if (s === "critical" || s === "high" || s === "medium" || s === "low") return s;
+  if (s === "info" || s === "informational") return "low";
+  return null;
+}
+
+function submissionTime(sub: VulnhubSubmission): number {
+  return parseServerTime(sub.updated_at ?? sub.submitted_at ?? sub.created_at) ?? 0;
+}
+
+function findingIsMissing(sub: VulnhubSubmission): boolean {
+  return !(sub.finding_name ?? "").trim() && (!sub.finding_severity || !sub.finding_severity.trim());
+}
+
+function synthFinding(sub: VulnhubSubmission): Finding {
+  const id = String(sub.finding_id);
+  return {
+    id,
+    finding_id: id,
+    name: (sub.finding_name ?? "").trim() || `#${id}`,
+    vulnclass: "",
+    severity: normalizeSeverity(sub.finding_severity) ?? "low",
+    status: "pending",
+    summary: "",
+    evidence: "",
+    ts: sub.submitted_at ?? sub.updated_at ?? sub.created_at ?? "",
+  };
 }
 
 function EmptyState({
@@ -112,883 +122,519 @@ function EmptyState({
   );
 }
 
-function ListSkeleton({ label, rows = 6 }: { label: string; rows?: number }) {
+function TableSkeleton({ label }: { label: string }) {
   return (
-    <div className="flex flex-col gap-3 px-4 py-4 lg:px-6" aria-busy="true">
+    <div className="flex flex-col gap-3 px-4 py-5 lg:px-6" aria-busy="true">
       <span className="sr-only">{label}</span>
-      {Array.from({ length: rows }, (_, index) => (
-        <div key={index} className="flex items-center gap-3">
+      {Array.from({ length: 5 }, (_, i) => (
+        <div key={i} className="flex items-center gap-3">
           <Skeleton className="h-4 w-16 shrink-0" />
           <Skeleton className="h-4 min-w-0 flex-1" />
-          <Skeleton className="hidden h-5 w-16 shrink-0 sm:block" />
-          <Skeleton className="hidden h-5 w-24 shrink-0 md:block" />
-          <Skeleton className="h-5 w-14 shrink-0" />
+          <Skeleton className="hidden h-5 w-20 shrink-0 sm:block" />
+          <Skeleton className="h-5 w-16 shrink-0" />
         </div>
       ))}
     </div>
   );
 }
 
-export default function VulnhubPage() {
+function StatCard({
+  icon: Icon,
+  label,
+  value,
+  hint,
+  loading,
+  tone,
+}: {
+  icon: React.ComponentType<{ className?: string }>;
+  label: string;
+  value: string | number;
+  hint?: string;
+  loading?: boolean;
+  tone?: string;
+}) {
+  return (
+    <Card className="gap-3 py-4">
+      <CardHeader className="px-4">
+        <CardDescription className="flex items-center gap-1.5 text-xs">
+          <Icon className="size-3.5" aria-hidden="true" />
+          {label}
+        </CardDescription>
+        <CardTitle className={cn("text-2xl tabular-nums", tone)}>
+          {loading ? <Skeleton className="h-7 w-16" /> : value}
+        </CardTitle>
+      </CardHeader>
+      {hint ? <CardContent className="px-4 text-muted-foreground text-xs leading-relaxed">{hint}</CardContent> : null}
+    </Card>
+  );
+}
+
+export default function VulnhubSyncPage() {
   const { t, locale } = useLiveTranslation();
-
-  const [tab, setTab] = React.useState<TabKey>(REMOTE_TAB);
-
-  // ---- connection status + authorized projects (loaded on mount / header refresh) ----
   const [status, setStatus] = React.useState<VulnhubStatus | null>(null);
-  const [statusLoaded, setStatusLoaded] = React.useState(false);
-  const [statusLoading, setStatusLoading] = React.useState(true);
   const [statusError, setStatusError] = React.useState<unknown>(null);
-  const [projects, setProjects] = React.useState<VulnhubProject[]>([]);
-  const [projectsLoaded, setProjectsLoaded] = React.useState(false);
-  const [projectsLoading, setProjectsLoading] = React.useState(true);
-  const [projectsError, setProjectsError] = React.useState<unknown>(null);
-  const [metaSettled, setMetaSettled] = React.useState(false);
-  const [metaTick, setMetaTick] = React.useState(0);
-  const projectTouchedRef = React.useRef(false);
-
-  // ---- remote vulnerability list ----
-  const [projectId, setProjectId] = React.useState("");
-  const [page, setPage] = React.useState(1);
-  const [pageSize, setPageSize] = React.useState(DEFAULT_PAGE_SIZE);
-  const [searchText, setSearchText] = React.useState("");
-  const [query, setQuery] = React.useState("");
-  const [severity, setSeverity] = React.useState(ALL_VALUE);
-  const [statusFilter, setStatusFilter] = React.useState(ALL_VALUE);
-  const [flowState, setFlowState] = React.useState(ALL_VALUE);
-  const [vulnItems, setVulnItems] = React.useState<VulnhubVulnSummary[]>([]);
-  const [vulnTotal, setVulnTotal] = React.useState(0);
-  const [vulnLoaded, setVulnLoaded] = React.useState(false);
-  const [vulnLoading, setVulnLoading] = React.useState(false);
-  const [vulnError, setVulnError] = React.useState<unknown>(null);
-  const [vulnReloadTick, setVulnReloadTick] = React.useState(0);
-  const [detailTarget, setDetailTarget] = React.useState<VulnhubVulnSummary | null>(null);
-
-  // ---- local submission records ----
   const [submissions, setSubmissions] = React.useState<VulnhubSubmission[]>([]);
-  const [submissionsTotal, setSubmissionsTotal] = React.useState(0);
-  const [submissionsLoaded, setSubmissionsLoaded] = React.useState(false);
-  const [submissionsLoading, setSubmissionsLoading] = React.useState(false);
+  const [localTotal, setLocalTotal] = React.useState<number | null>(null);
+  const [loading, setLoading] = React.useState(true);
   const [submissionsError, setSubmissionsError] = React.useState<unknown>(null);
-  const [submissionsReloadTick, setSubmissionsReloadTick] = React.useState(0);
+  const [tab, setTab] = React.useState<SyncTab>(SUBMITTED_TAB);
+  const [stateTarget, setStateTarget] = React.useState<Finding | null>(null);
+  const [lastLoadedAt, setLastLoadedAt] = React.useState<number | null>(null);
+  const aliveRef = React.useRef(true);
 
-  React.useEffect(() => {
-    void metaTick; // Manual refresh trigger.
-    let alive = true;
-    setStatusLoading(true);
-    setProjectsLoading(true);
-    setStatusError(null);
-    setProjectsError(null);
-    void (async () => {
-      const [statusResult, projectsResult] = await Promise.allSettled([api.vulnhubStatus(), api.vulnhubProjects()]);
-      if (!alive) return;
-
-      if (statusResult.status === "fulfilled") {
-        const nextStatus = statusResult.value;
-        setStatus(nextStatus);
-        setStatusLoaded(true);
-        setStatusError(null);
-        if (!projectTouchedRef.current) {
-          setProjectId((nextStatus?.default_project_id ?? "").trim());
-        }
-      } else {
-        setStatus(null);
-        setStatusLoaded(false);
-        setStatusError(statusResult.reason);
-      }
-      setStatusLoading(false);
-
-      if (projectsResult.status === "fulfilled") {
-        const items = Array.isArray(projectsResult.value?.items) ? projectsResult.value.items : [];
-        setProjects(items);
-        setProjectsLoaded(true);
-        setProjectsError(null);
-      } else {
-        setProjectsError(projectsResult.reason);
-      }
-      setProjectsLoading(false);
-      setMetaSettled(true);
-    })();
-
-    return () => {
-      alive = false;
-    };
-  }, [metaTick]);
-
-  const notConfigured = metaSettled && statusLoaded && !status?.configured;
-  const remoteDisabled = notConfigured;
-  const defaultProjectId = (status?.default_project_id ?? "").trim();
-
-  const projectOptions = React.useMemo<VulnhubProject[]>(() => {
-    const list: VulnhubProject[] = [];
-    const seen = new Set<string>();
-    for (const project of projects) {
-      const id = (project.id ?? "").trim();
-      if (!id || seen.has(id)) continue;
-      seen.add(id);
-      list.push(project);
-    }
-    // A default project may be configured before its project metadata is available;
-    // keep it selectable so the list still queries the project the server defaults to.
-    if (defaultProjectId && !seen.has(defaultProjectId)) {
-      list.unshift({ id: defaultProjectId, code: "", name: "", status: "" });
-    }
-    return list;
-  }, [defaultProjectId, projects]);
-
-  // If the authorized-project list changed and the selected project disappeared,
-  // fall back to the server default instead of querying an unauthorized project.
-  React.useEffect(() => {
-    if (!projectsLoaded) return;
-    if (projectId && !projectOptions.some((project) => project.id === projectId)) {
-      setProjectId("");
-      setPage(1);
-    }
-  }, [projectId, projectOptions, projectsLoaded]);
-
-  React.useEffect(() => {
-    void vulnReloadTick; // Manual refresh trigger.
-    if (tab !== REMOTE_TAB) return;
-    if (!metaSettled) return;
-    if (remoteDisabled) {
-      setVulnItems([]);
-      setVulnTotal(0);
-      setVulnLoaded(false);
-      setVulnLoading(false);
-      setVulnError(null);
-      return;
-    }
-
-    let alive = true;
-    setVulnLoading(true);
-    setVulnError(null);
-    api
-      .vulnhubVulns({
-        projectId: projectId || undefined,
-        page,
-        pageSize,
-        q: query || undefined,
-        severity: severity === ALL_VALUE ? undefined : severity,
-        status: statusFilter === ALL_VALUE ? undefined : statusFilter,
-        flowState: flowState === ALL_VALUE ? undefined : flowState,
-      })
-      .then((result) => {
-        if (!alive) return;
-        const items = Array.isArray(result?.items) ? result.items : [];
-        const total = Number.isFinite(Number(result?.total)) ? Number(result.total) : items.length;
-        const lastPage = Math.max(1, Math.ceil(total / pageSize));
-        if (page > lastPage) {
-          // The dataset shrank (e.g. another operator resolved vulnerabilities):
-          // jump back to the last valid page instead of showing a misleading empty state.
-          setVulnTotal(total);
-          setVulnLoaded(false);
-          setPage(lastPage);
-          return;
-        }
-        setVulnItems(items);
-        setVulnTotal(total);
-        setVulnLoaded(true);
-      })
-      .catch((error: unknown) => {
-        if (!alive) return;
-        setVulnError(error);
-      })
-      .finally(() => {
-        if (alive) setVulnLoading(false);
-      });
-
-    return () => {
-      alive = false;
-    };
-  }, [
-    tab,
-    metaSettled,
-    remoteDisabled,
-    projectId,
-    page,
-    pageSize,
-    query,
-    severity,
-    statusFilter,
-    flowState,
-    vulnReloadTick,
-  ]);
-
-  React.useEffect(() => {
-    void submissionsReloadTick; // Manual refresh trigger.
-    if (tab !== SUBMISSIONS_TAB) return;
-    let alive = true;
-    setSubmissionsLoading(true);
+  const load = React.useCallback(async () => {
+    setLoading(true);
     setSubmissionsError(null);
-    api
-      .vulnhubSubmissions({ limit: SUBMISSION_LIMIT })
-      .then((result) => {
-        if (!alive) return;
-        const items = Array.isArray(result?.items) ? result.items : [];
-        setSubmissions(items);
-        const total = Number(result?.total);
-        setSubmissionsTotal(Number.isFinite(total) ? total : items.length);
-        setSubmissionsLoaded(true);
-      })
-      .catch((error: unknown) => {
-        if (!alive) return;
-        setSubmissionsError(error);
-      })
-      .finally(() => {
-        if (alive) setSubmissionsLoading(false);
-      });
-    return () => {
-      alive = false;
-    };
-  }, [tab, submissionsReloadTick]);
-
-  const refreshing = statusLoading || projectsLoading || (tab === REMOTE_TAB ? vulnLoading : submissionsLoading);
-
-  const refreshAll = React.useCallback(() => {
-    setMetaTick((count) => count + 1);
-    if (tab === REMOTE_TAB) {
-      setVulnReloadTick((count) => count + 1);
+    setStatusError(null);
+    const [statusRes, submissionsRes, statsRes] = await Promise.allSettled([
+      api.vulnhubStatus(),
+      api.vulnhubSubmissions({ limit: SUBMISSION_LIMIT }),
+      api.findingStats(),
+    ]);
+    if (!aliveRef.current) return;
+    if (statusRes.status === "fulfilled") setStatus(statusRes.value);
+    else setStatusError(statusRes.reason);
+    if (submissionsRes.status === "fulfilled") {
+      setSubmissions([...submissionsRes.value.items].sort((a, b) => submissionTime(b) - submissionTime(a)));
     } else {
-      setSubmissionsReloadTick((count) => count + 1);
+      setSubmissionsError(submissionsRes.reason);
     }
-  }, [tab]);
+    if (statsRes.status === "fulfilled") setLocalTotal(Number(statsRes.value.total) || 0);
+    else setLocalTotal(null);
+    setLastLoadedAt(Date.now());
+    setLoading(false);
+  }, []);
 
-  const hasAppliedFilters =
-    query !== "" || severity !== ALL_VALUE || statusFilter !== ALL_VALUE || flowState !== ALL_VALUE;
-  const hasAnyFilterInput = hasAppliedFilters || searchText.trim() !== "";
+  React.useEffect(() => {
+    aliveRef.current = true;
+    void load();
+    return () => {
+      aliveRef.current = false;
+    };
+  }, [load]);
 
-  const projectSelectValue = projectId || SERVER_DEFAULT_PROJECT;
+  const submitted = React.useMemo(
+    () => submissions.filter((sub) => (sub.platform_vuln_id ?? "").trim() !== ""),
+    [submissions],
+  );
+  const submittedFindingCount = React.useMemo(
+    () => new Set(submitted.map((sub) => sub.finding_id)).size,
+    [submitted],
+  );
+  const submittedCount = submittedFindingCount || submitted.length;
+  const configured = Boolean(status?.configured);
+  const autoSubmit = Boolean(status?.auto_submit);
 
-  function handleProjectChange(value: string) {
-    projectTouchedRef.current = true;
-    setProjectId(value === SERVER_DEFAULT_PROJECT ? "" : value);
-    setPage(1);
-  }
+  const openState = React.useCallback((sub: VulnhubSubmission) => {
+    setStateTarget(synthFinding(sub));
+  }, []);
 
-  function submitSearch(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setQuery(searchText.trim());
-    setPage(1);
-    // Re-run even when the trimmed query did not change (explicit "Search" = refresh).
-    setVulnReloadTick((count) => count + 1);
-  }
-
-  function resetFilters() {
-    setSearchText("");
-    setQuery("");
-    setSeverity(ALL_VALUE);
-    setStatusFilter(ALL_VALUE);
-    setFlowState(ALL_VALUE);
-    setPage(1);
-  }
-
-  function handleSeverityChange(value: string) {
-    setSeverity(value);
-    setPage(1);
-  }
-
-  function handleStatusFilterChange(value: string) {
-    setStatusFilter(value);
-    setPage(1);
-  }
-
-  function handleFlowStateChange(value: string) {
-    setFlowState(value);
-    setPage(1);
-  }
-
-  function handlePageSizeChange(nextSize: number) {
-    setPageSize(nextSize);
-    setPage(1);
-  }
-
-  function openDetail(vuln: VulnhubVulnSummary) {
-    if ((vuln.id ?? "").trim()) setDetailTarget(vuln);
-  }
+  const findingLabel = (sub: VulnhubSubmission) =>
+    (sub.finding_name ?? "").trim() || `#${sub.finding_id}`;
 
   return (
     <div className="flex flex-1 flex-col gap-4 md:gap-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
-          <h1 className="text-xl font-semibold tracking-tight">{t("vulnhubPage.title")}</h1>
-          <p className="mt-1 max-w-3xl text-muted-foreground text-sm">{t("vulnhubPage.description")}</p>
+          <h1 className="text-xl font-semibold tracking-tight">{t("vulnhubSync.title")}</h1>
+          <p className="mt-1 max-w-3xl text-muted-foreground text-sm">{t("vulnhubSync.description")}</p>
+          <p className="mt-2 inline-flex items-center gap-1.5 rounded-md border bg-muted/40 px-2 py-1 text-muted-foreground text-xs">
+            <SendIcon className="size-3" aria-hidden="true" />
+            {t("vulnhubSync.direction")}
+          </p>
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-2">
+          <Button asChild size="sm" variant="outline">
+            <Link href="/function/findings">
+              <SendIcon className="size-3.5" aria-hidden="true" />
+              {t("vulnhubSync.openFindings")}
+            </Link>
+          </Button>
+          <Button asChild size="sm" variant="ghost">
+            <Link href="/system/settings#vulnhub">
+              <Settings2Icon className="size-3.5" aria-hidden="true" />
+              {t("vulnhubSync.openSettings")}
+            </Link>
+          </Button>
           <Button
             type="button"
-            variant="outline"
             size="sm"
-            onClick={refreshAll}
-            disabled={refreshing}
-            aria-busy={refreshing || undefined}
+            variant="outline"
+            onClick={() => void load()}
+            disabled={loading}
+            aria-busy={loading || undefined}
           >
-            <RefreshCwIcon className={cn(refreshing && "animate-spin")} aria-hidden="true" />
-            {refreshing ? t("vulnhubPage.refreshing") : t("vulnhubPage.refresh")}
+            <RefreshCwIcon className={cn("size-3.5", loading && "animate-spin")} aria-hidden="true" />
+            {loading ? t("vulnhubSync.refreshing") : t("vulnhubSync.refresh")}
           </Button>
         </div>
       </div>
 
-      {notConfigured ? (
+      {status && !configured ? (
         <Alert className="border-amber-500/40 bg-amber-500/10 text-amber-900 dark:text-amber-100 [&>svg]:text-amber-600 dark:[&>svg]:text-amber-300">
-          <PlugZapIcon />
-          <AlertTitle>{t("vulnhubPage.status.unconfiguredTitle")}</AlertTitle>
+          <TriangleAlertIcon />
+          <AlertTitle>{t("vulnhubSync.unconfiguredTitle")}</AlertTitle>
           <AlertDescription className="space-y-2 text-amber-900/80 dark:text-amber-100/80">
-            <p>{t("vulnhubPage.status.unconfiguredDescription")}</p>
+            <p>{t("vulnhubSync.unconfiguredDescription")}</p>
             <Link
               href="/system/settings#vulnhub"
               className="inline-flex items-center gap-1 font-medium text-amber-900 dark:text-amber-100"
             >
               <Settings2Icon className="size-3.5" aria-hidden="true" />
-              {t("vulnhubPage.actions.openSettings")}
+              {t("vulnhubSync.openSettings")}
             </Link>
-          </AlertDescription>
-        </Alert>
-      ) : statusError ? (
-        <Alert variant="destructive" className="border-destructive/40 bg-destructive/5">
-          <CircleAlertIcon />
-          <AlertTitle>{t("vulnhubPage.status.loadFailedTitle")}</AlertTitle>
-          <AlertDescription className="space-y-2">
-            <p className="break-all">
-              {t("vulnhubPage.status.loadFailedDescription", { message: localizedError(statusError, t) })}
-            </p>
-            <div className="flex flex-wrap items-center gap-3">
-              <Button type="button" variant="outline" size="sm" onClick={refreshAll} disabled={refreshing}>
-                <RefreshCwIcon className={cn(refreshing && "animate-spin")} aria-hidden="true" />
-                {t("vulnhubPage.actions.retry")}
-              </Button>
-              <Link href="/system/settings#vulnhub" className="inline-flex items-center gap-1 font-medium">
-                <Settings2Icon className="size-3.5" aria-hidden="true" />
-                {t("vulnhubPage.actions.openSettings")}
-              </Link>
-            </div>
           </AlertDescription>
         </Alert>
       ) : null}
 
-      <Tabs value={tab} onValueChange={(value) => setTab(value as TabKey)} className="gap-4">
+      {statusError ? (
+        <Alert variant="destructive" className="border-destructive/40 bg-destructive/5">
+          <ShieldCheckIcon />
+          <AlertDescription className="break-all">
+            {localizedError(statusError, t)}
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
+      <Alert className="border-sky-500/30 bg-sky-500/5 text-sky-900 dark:text-sky-100 [&>svg]:text-sky-600 dark:[&>svg]:text-sky-300">
+        <InfoIcon />
+        <AlertDescription className="text-sky-900/80 dark:text-sky-100/80">
+          {t("vulnhubSync.localOnlyNote")}
+        </AlertDescription>
+      </Alert>
+
+      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <StatCard
+          icon={CheckCircle2Icon}
+          label={t("vulnhubSync.stat.submitted")}
+          value={submittedCount}
+          hint={t("vulnhubSync.stat.submittedHint")}
+          loading={loading}
+          tone="text-emerald-600 dark:text-emerald-400"
+        />
+        <StatCard
+          icon={HistoryIcon}
+          label={t("vulnhubSync.stat.records")}
+          value={submissions.length}
+          hint={t("vulnhubSync.stat.recordsHint")}
+          loading={loading}
+        />
+        <StatCard
+          icon={BugIcon}
+          label={t("vulnhubSync.stat.localFindings")}
+          value={localTotal === null ? EMPTY_VALUE : localTotal}
+          loading={loading}
+        />
+        <StatCard
+          icon={ShieldCheckIcon}
+          label={t("vulnhubSync.stat.autoSubmit")}
+          value={autoSubmit ? t("vulnhubSync.stat.autoOn") : t("vulnhubSync.stat.autoOff")}
+          loading={loading || (!status && !statusError)}
+          tone={autoSubmit ? "text-emerald-600 dark:text-emerald-400" : "text-muted-foreground"}
+        />
+      </div>
+
+      {submissionsError ? (
+        <Alert variant="destructive" className="border-destructive/40 bg-destructive/5">
+          <TriangleAlertIcon />
+          <AlertTitle>{t("vulnhubSync.stat.records")}</AlertTitle>
+          <AlertDescription className="space-y-2">
+            <p className="break-all">
+              {t("vulnhubSync.loadFailed", { message: localizedError(submissionsError, t) })}
+            </p>
+            <Button type="button" size="sm" variant="outline" onClick={() => void load()} disabled={loading}>
+              <RefreshCwIcon className={cn("size-3.5", loading && "animate-spin")} aria-hidden="true" />
+              {t("vulnhubSync.retry")}
+            </Button>
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
+      <Tabs value={tab} onValueChange={(value) => setTab(value as SyncTab)} className="gap-4">
         <TabsList>
-          <TabsTrigger value={REMOTE_TAB}>
-            <BugIcon aria-hidden="true" />
-            {t("vulnhubPage.tabs.remote")}
+          <TabsTrigger value={SUBMITTED_TAB}>
+            <CheckCircle2Icon aria-hidden="true" />
+            {t("vulnhubSync.tabs.submitted")}
+            <Badge variant="secondary" className="ml-1 h-5 px-1.5 text-[11px] tabular-nums">
+              {submittedCount}
+            </Badge>
           </TabsTrigger>
-          <TabsTrigger value={SUBMISSIONS_TAB}>
+          <TabsTrigger value={RECORDS_TAB}>
             <HistoryIcon aria-hidden="true" />
-            {t("vulnhubPage.tabs.submissions")}
+            {t("vulnhubSync.tabs.records")}
+            <Badge variant="secondary" className="ml-1 h-5 px-1.5 text-[11px] tabular-nums">
+              {submissions.length}
+            </Badge>
           </TabsTrigger>
         </TabsList>
 
-        {tab === REMOTE_TAB ? (
-          remoteDisabled ? (
-            <Card className="gap-0 overflow-hidden py-0">
-              <CardContent className="px-0">
-                <EmptyState
-                  icon={PlugZapIcon}
-                  title={t("vulnhubPage.remote.notConfiguredTitle")}
-                  description={t("vulnhubPage.remote.notConfiguredDescription")}
-                  action={
-                    <Button asChild size="sm" variant="outline">
-                      <Link href="/system/settings#vulnhub">
-                        <Settings2Icon aria-hidden="true" />
-                        {t("vulnhubPage.actions.openSettings")}
-                      </Link>
-                    </Button>
-                  }
-                />
-              </CardContent>
-            </Card>
-          ) : (
-            <Card className="gap-0 overflow-hidden py-0">
-              <CardContent className="px-0">
-                <div className="flex flex-col gap-3 border-b px-4 py-3 lg:px-6">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <form onSubmit={submitSearch} className="flex w-full min-w-0 items-center gap-1.5 sm:w-auto">
-                      <InputGroup className="min-w-0 flex-1 sm:w-64 sm:flex-none">
-                        <InputGroupAddon>
-                          <SearchIcon aria-hidden="true" />
-                        </InputGroupAddon>
-                        <InputGroupInput
-                          type="search"
-                          value={searchText}
-                          onChange={(event) => setSearchText(event.target.value)}
-                          placeholder={t("vulnhubPage.filters.searchPlaceholder")}
-                          aria-label={t("vulnhubPage.filters.searchAria")}
-                          maxLength={500}
-                        />
-                      </InputGroup>
-                      <Button type="submit" size="sm" variant="secondary" className="shrink-0">
-                        <SearchIcon aria-hidden="true" />
-                        {t("vulnhubPage.actions.search")}
-                      </Button>
-                    </form>
-
-                    <Select value={projectSelectValue} onValueChange={handleProjectChange}>
-                      <SelectTrigger size="sm" className="w-full sm:w-60" aria-label={t("vulnhubPage.filters.project")}>
-                        <SelectValue placeholder={t("vulnhubPage.filters.projectPlaceholder")} />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value={SERVER_DEFAULT_PROJECT}>
-                          {t("vulnhubPage.filters.projectDefault")}
-                        </SelectItem>
-                        {projectOptions.map((project) => {
-                          const name = (project.name ?? "").trim();
-                          const code = (project.code ?? "").trim();
-                          const label =
-                            name && code && name !== code
-                              ? `${name} · ${code}`
-                              : name ||
-                                code ||
-                                (project.id === defaultProjectId
-                                  ? t("vulnhubPage.filters.projectFallback", { id: project.id })
-                                  : project.id);
-                          return (
-                            <SelectItem key={project.id} value={project.id}>
-                              {label}
-                            </SelectItem>
-                          );
-                        })}
-                      </SelectContent>
-                    </Select>
-
-                    <Select value={severity} onValueChange={handleSeverityChange}>
-                      <SelectTrigger
-                        size="sm"
-                        className="w-full sm:w-36"
-                        aria-label={t("vulnhubPage.filters.severity")}
-                      >
-                        <SelectValue placeholder={t("vulnhubPage.filters.allSeverities")} />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value={ALL_VALUE}>{t("vulnhubPage.filters.allSeverities")}</SelectItem>
-                        {SEVERITY_VALUES.map((value) => (
-                          <SelectItem key={value} value={value}>
-                            {t(`vulnhubPage.severity.${value}`)}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-
-                    <Select value={statusFilter} onValueChange={handleStatusFilterChange}>
-                      <SelectTrigger size="sm" className="w-full sm:w-36" aria-label={t("vulnhubPage.filters.status")}>
-                        <SelectValue placeholder={t("vulnhubPage.filters.allStatuses")} />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value={ALL_VALUE}>{t("vulnhubPage.filters.allStatuses")}</SelectItem>
-                        {VULN_STATUS_VALUES.map((value) => (
-                          <SelectItem key={value} value={value}>
-                            {t(`vulnhubPage.vulnStatus.${value}`)}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-
-                    <Select value={flowState} onValueChange={handleFlowStateChange}>
-                      <SelectTrigger
-                        size="sm"
-                        className="w-full sm:w-40"
-                        aria-label={t("vulnhubPage.filters.flowState")}
-                      >
-                        <SelectValue placeholder={t("vulnhubPage.filters.allFlowStates")} />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value={ALL_VALUE}>{t("vulnhubPage.filters.allFlowStates")}</SelectItem>
-                        {VULN_FLOW_STATE_VALUES.map((value) => (
-                          <SelectItem key={value} value={value}>
-                            {t(`vulnhubPage.flowState.${value}`)}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={resetFilters}
-                      disabled={!hasAnyFilterInput}
-                      className="shrink-0"
-                    >
-                      <RotateCcwIcon aria-hidden="true" />
-                      {t("vulnhubPage.actions.resetFilters")}
-                    </Button>
-
-                    <div className="ml-auto flex shrink-0 items-center gap-2 text-muted-foreground text-xs tabular-nums">
-                      {vulnLoading ? <Spinner className="size-3.5" /> : null}
-                      {vulnLoaded ? <span>{t("vulnhubPage.remote.total", { total: vulnTotal })}</span> : null}
-                    </div>
-                  </div>
-
-                  {projectsError ? (
-                    <p
-                      className="flex items-start gap-1.5 text-amber-600 text-xs dark:text-amber-400"
-                      title={localizedError(projectsError, t)}
-                    >
-                      <TriangleAlertIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-                      <span className="break-all">{t("vulnhubPage.filters.projectsLoadFailed")}</span>
-                    </p>
-                  ) : null}
-
-                  <p className="flex items-start gap-1.5 text-muted-foreground text-xs leading-relaxed">
-                    <InfoIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-                    <span>{t("vulnhubPage.remote.note")}</span>
-                  </p>
-                </div>
-
-                {vulnError ? (
-                  <div className="px-4 pt-4 lg:px-6">
-                    <Alert variant="destructive" className="border-destructive/40 bg-destructive/5">
-                      <CircleAlertIcon />
-                      <AlertTitle>{t("vulnhubPage.remote.loadFailedTitle")}</AlertTitle>
-                      <AlertDescription className="space-y-2">
-                        <p className="break-all">
-                          {t("vulnhubPage.remote.loadFailedDescription", {
-                            message: localizedError(vulnError, t),
-                          })}
-                        </p>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          onClick={() => setVulnReloadTick((count) => count + 1)}
-                          disabled={vulnLoading}
-                        >
-                          {vulnLoading ? <Spinner /> : <RefreshCwIcon />}
-                          {t("vulnhubPage.actions.retry")}
-                        </Button>
-                      </AlertDescription>
-                    </Alert>
-                  </div>
-                ) : null}
-
-                {!vulnLoaded ? (
-                  vulnError ? null : (
-                    <ListSkeleton label={t("vulnhubPage.remote.loading")} />
-                  )
-                ) : vulnError && vulnItems.length === 0 ? null : vulnItems.length === 0 ? (
-                  <EmptyState
-                    icon={BugIcon}
-                    title={
-                      hasAppliedFilters
-                        ? t("vulnhubPage.remote.emptyFilteredTitle")
-                        : t("vulnhubPage.remote.emptyTitle")
-                    }
-                    description={
-                      hasAppliedFilters
-                        ? t("vulnhubPage.remote.emptyFilteredDescription")
-                        : t("vulnhubPage.remote.emptyDescription")
-                    }
-                    action={
-                      hasAppliedFilters ? (
-                        <Button type="button" size="sm" variant="outline" onClick={resetFilters}>
-                          <RotateCcwIcon aria-hidden="true" />
-                          {t("vulnhubPage.actions.resetFilters")}
-                        </Button>
-                      ) : undefined
-                    }
-                  />
-                ) : (
-                  <>
-                    <Table className="min-w-[900px]">
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead className="pl-4 lg:pl-6">{t("vulnhubPage.table.code")}</TableHead>
-                          <TableHead>{t("vulnhubPage.table.title")}</TableHead>
-                          <TableHead>{t("vulnhubPage.table.severity")}</TableHead>
-                          <TableHead>{t("vulnhubPage.table.status")}</TableHead>
-                          <TableHead>{t("vulnhubPage.table.flowState")}</TableHead>
-                          <TableHead>{t("vulnhubPage.table.externalId")}</TableHead>
-                          <TableHead className="pr-4 text-right lg:pr-6">{t("vulnhubPage.table.actions")}</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {vulnItems.map((vuln, index) => {
-                          const rowId = (vuln.id ?? "").trim();
-                          const codeText = (vuln.code ?? "").trim() || rowId || EMPTY_VALUE;
-                          const titleText = (vuln.title ?? "").trim() || t("vulnhubPage.remote.untitled");
-                          const externalText = (vuln.externalId ?? "").trim();
-                          return (
-                            <TableRow
-                              key={rowId || `${codeText}-${index}`}
-                              tabIndex={rowId ? 0 : undefined}
-                              className={cn(rowId && "cursor-pointer")}
-                              onClick={() => {
-                                if (rowId) openDetail(vuln);
-                              }}
-                              onKeyDown={(event) => {
-                                if (!rowId || event.target !== event.currentTarget) return;
-                                if (event.key === "Enter" || event.key === " ") {
-                                  event.preventDefault();
-                                  openDetail(vuln);
-                                }
-                              }}
-                            >
-                              <TableCell className="pl-4 lg:pl-6">
-                                <span className="font-mono text-xs" title={codeText}>
-                                  {codeText}
-                                </span>
-                              </TableCell>
-                              <TableCell className="max-w-[26rem]">
-                                <span
-                                  className="block max-w-[16rem] truncate font-medium lg:max-w-[22rem] xl:max-w-[28rem]"
-                                  title={titleText}
-                                >
-                                  {titleText}
-                                </span>
-                              </TableCell>
-                              <TableCell>
-                                <SeverityBadge value={vuln.severity} />
-                              </TableCell>
-                              <TableCell>
-                                <VulnStatusBadge value={vuln.status} />
-                              </TableCell>
-                              <TableCell>
-                                <FlowStateBadge value={vuln.flowState} />
-                              </TableCell>
-                              <TableCell>
-                                {externalText ? (
-                                  <span
-                                    className="block max-w-[10rem] truncate font-mono text-muted-foreground text-xs"
-                                    title={externalText}
-                                  >
-                                    {externalText}
-                                  </span>
-                                ) : (
-                                  <span className="text-muted-foreground">{EMPTY_VALUE}</span>
-                                )}
-                              </TableCell>
-                              <TableCell className="pr-4 text-right lg:pr-6">
-                                <Button
-                                  type="button"
-                                  size="xs"
-                                  variant="outline"
-                                  disabled={!rowId}
-                                  aria-label={t("vulnhubPage.table.viewVuln", { code: codeText })}
-                                  onClick={(event) => {
-                                    event.stopPropagation();
-                                    if (rowId) openDetail(vuln);
-                                  }}
-                                >
-                                  <EyeIcon aria-hidden="true" />
-                                  {t("vulnhubPage.actions.view")}
-                                </Button>
-                              </TableCell>
-                            </TableRow>
-                          );
-                        })}
-                      </TableBody>
-                    </Table>
-                    <TablePagination
-                      page={page}
-                      pageSize={pageSize}
-                      total={vulnTotal}
-                      onPageChange={setPage}
-                      onPageSizeChange={handlePageSizeChange}
-                      pageSizeOptions={PAGE_SIZE_OPTIONS}
-                    />
-                  </>
-                )}
-              </CardContent>
-            </Card>
-          )
-        ) : (
+        {tab === SUBMITTED_TAB ? (
           <Card className="gap-0 overflow-hidden py-0">
-            <CardContent className="px-0">
-              <div className="flex flex-wrap items-start justify-between gap-2 border-b px-4 py-3 lg:px-6">
-                <div className="min-w-0">
-                  <p className="font-medium text-sm">{t("vulnhubPage.submissions.title")}</p>
-                  <p className="mt-0.5 text-muted-foreground text-xs leading-relaxed">
-                    {t("vulnhubPage.submissions.note")}
-                  </p>
-                </div>
-                <div className="flex shrink-0 flex-wrap items-center gap-2">
-                  {submissionsLoading ? <Spinner className="size-3.5" /> : null}
-                  {submissionsLoaded ? (
-                    <span className="text-muted-foreground text-xs tabular-nums">
-                      {t("vulnhubPage.submissions.total", { total: submissionsTotal })}
-                    </span>
-                  ) : null}
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setSubmissionsReloadTick((count) => count + 1)}
-                    disabled={submissionsLoading}
-                  >
-                    <RefreshCwIcon className={cn(submissionsLoading && "animate-spin")} aria-hidden="true" />
-                    {t("vulnhubPage.submissions.refresh")}
-                  </Button>
-                </div>
+            <CardHeader className="border-b px-4 py-3 lg:px-6">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <CardDescription className="max-w-3xl leading-relaxed">
+                  {t("vulnhubSync.submitted.description")}
+                </CardDescription>
+                <span className="text-muted-foreground text-xs tabular-nums">
+                  {t("vulnhubSync.count", { count: submitted.length })}
+                </span>
               </div>
-
-              {submissionsError ? (
-                <div className="px-4 pt-4 lg:px-6">
-                  <Alert variant="destructive" className="border-destructive/40 bg-destructive/5">
-                    <CircleAlertIcon />
-                    <AlertTitle>{t("vulnhubPage.submissions.loadFailedTitle")}</AlertTitle>
-                    <AlertDescription className="space-y-2">
-                      <p className="break-all">
-                        {t("vulnhubPage.submissions.loadFailedDescription", {
-                          message: localizedError(submissionsError, t),
-                        })}
-                      </p>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() => setSubmissionsReloadTick((count) => count + 1)}
-                        disabled={submissionsLoading}
-                      >
-                        <RefreshCwIcon />
-                        {t("vulnhubPage.actions.retry")}
-                      </Button>
-                    </AlertDescription>
-                  </Alert>
-                </div>
-              ) : null}
-
-              {!submissionsLoaded ? (
-                submissionsError ? null : (
-                  <ListSkeleton label={t("vulnhubPage.submissions.loading")} rows={5} />
-                )
-              ) : submissionsError && submissions.length === 0 ? null : submissions.length === 0 ? (
+            </CardHeader>
+            <CardContent className="px-0">
+              {loading && submissions.length === 0 ? (
+                <TableSkeleton label={t("vulnhubSync.tabs.submitted")} />
+              ) : submitted.length === 0 ? (
                 <EmptyState
-                  icon={HistoryIcon}
-                  title={t("vulnhubPage.submissions.emptyTitle")}
-                  description={t("vulnhubPage.submissions.emptyDescription")}
+                  icon={CheckCircle2Icon}
+                  title={t("vulnhubSync.empty.submittedTitle")}
+                  description={t("vulnhubSync.empty.submittedDescription")}
                   action={
-                    <Button asChild size="sm" variant="outline">
-                      <Link href="/function/findings">
-                        <ArrowUpRightIcon aria-hidden="true" />
-                        {t("vulnhubPage.actions.openFindings")}
-                      </Link>
-                    </Button>
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      <Button asChild size="sm" variant="outline">
+                        <Link href="/function/findings">
+                          <SendIcon className="size-3.5" aria-hidden="true" />
+                          {t("vulnhubSync.openFindings")}
+                        </Link>
+                      </Button>
+                      {submissions.length > 0 ? (
+                        <Button type="button" size="sm" variant="ghost" onClick={() => setTab(RECORDS_TAB)}>
+                          {t("vulnhubSync.empty.viewRecords")}
+                        </Button>
+                      ) : null}
+                    </div>
                   }
                 />
               ) : (
-                <>
-                  {submissionsTotal > submissions.length ? (
-                    <p className="border-b bg-muted/20 px-4 py-2 text-muted-foreground text-xs lg:px-6">
-                      {t("vulnhubPage.submissions.showing", {
-                        shown: submissions.length,
-                        total: submissionsTotal,
-                      })}
-                    </p>
-                  ) : null}
-                  <Table className="min-w-[1040px]">
+                <div className="overflow-x-auto">
+                  <Table className="min-w-[960px]">
                     <TableHeader>
                       <TableRow>
-                        <TableHead className="pl-4 lg:pl-6">{t("vulnhubPage.submissions.column.finding")}</TableHead>
-                        <TableHead>{t("vulnhubPage.submissions.column.state")}</TableHead>
-                        <TableHead>{t("vulnhubPage.submissions.column.platform")}</TableHead>
-                        <TableHead>{t("vulnhubPage.submissions.column.verification")}</TableHead>
-                        <TableHead>{t("vulnhubPage.submissions.column.attempts")}</TableHead>
-                        <TableHead>{t("vulnhubPage.submissions.column.lastError")}</TableHead>
-                        <TableHead className="pr-4 lg:pr-6">{t("vulnhubPage.submissions.column.updatedAt")}</TableHead>
+                        <TableHead className="pl-4 lg:pl-6">{t("vulnhubSync.column.finding")}</TableHead>
+                        <TableHead>{t("vulnhubSync.column.severity")}</TableHead>
+                        <TableHead>{t("vulnhubSync.column.platformCode")}</TableHead>
+                        <TableHead>{t("vulnhubSync.column.platformVulnId")}</TableHead>
+                        <TableHead>{t("vulnhubSync.column.verification")}</TableHead>
+                        <TableHead>{t("vulnhubSync.column.submittedAt")}</TableHead>
+                        <TableHead className="pr-4 lg:pr-6">{t("vulnhubSync.column.actions")}</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {submissions.map((submission) => {
-                        const findingId = Number(submission.finding_id);
-                        const hasFinding = Number.isFinite(findingId) && findingId > 0;
-                        const findingName = (submission.finding_name ?? "").trim();
-                        const findingLabel = findingName || (hasFinding ? `#${submission.finding_id}` : EMPTY_VALUE);
-                        const platformCode = (submission.platform_code ?? "").trim();
-                        const platformVulnId = (submission.platform_vuln_id ?? "").trim();
-                        const lastErrorCode = (submission.last_error_code ?? "").trim();
-                        const lastError = (submission.last_error ?? "").trim();
-                        const attempts = Number.isFinite(Number(submission.attempts)) ? Number(submission.attempts) : 0;
-                        const updatedAt = formatTimestamp(submission.updated_at ?? submission.created_at, locale);
+                      {submitted.map((sub) => {
+                        const severity = normalizeSeverity(sub.finding_severity);
+                        const submittedAt = formatTimestamp(sub.submitted_at ?? sub.updated_at, locale);
                         return (
-                          <TableRow key={submission.id}>
-                            <TableCell className="max-w-[18rem] pl-4 lg:pl-6">
-                              {hasFinding ? (
+                          <TableRow key={sub.id}>
+                            <TableCell className="max-w-[22rem] pl-4 lg:pl-6">
+                              <div className="flex min-w-0 flex-col gap-0.5">
                                 <Link
-                                  href={`/function/findings/detail?id=${encodeURIComponent(String(submission.finding_id))}`}
+                                  href={`/function/findings/detail?id=${encodeURIComponent(String(sub.finding_id))}`}
                                   className="inline-flex max-w-full items-center gap-1 font-medium text-primary hover:underline"
-                                  title={findingLabel}
+                                  title={findingLabel(sub)}
                                 >
-                                  <span className="block max-w-[14rem] truncate">{findingLabel}</span>
+                                  <span className="truncate">{findingLabel(sub)}</span>
                                   <ArrowUpRightIcon className="size-3 shrink-0" aria-hidden="true" />
                                 </Link>
-                              ) : (
-                                <span className="text-muted-foreground">{findingLabel}</span>
-                              )}
+                                <span className="text-muted-foreground text-xs tabular-nums">#{sub.finding_id}</span>
+                                {findingIsMissing(sub) ? (
+                                  <span className="text-amber-700 text-xs dark:text-amber-400">
+                                    {t("vulnhubSync.findingMissing", { id: sub.finding_id })}
+                                  </span>
+                                ) : null}
+                              </div>
                             </TableCell>
                             <TableCell>
-                              <SubmissionStateBadge value={submission.state} />
-                            </TableCell>
-                            <TableCell>
-                              {platformCode || platformVulnId ? (
-                                <div className="flex max-w-[14rem] flex-col gap-0.5">
-                                  {platformCode ? (
-                                    <span className="truncate font-mono text-xs" title={platformCode}>
-                                      {platformCode}
-                                    </span>
-                                  ) : null}
-                                  {platformVulnId ? (
-                                    <span
-                                      className="truncate font-mono text-[11px] text-muted-foreground"
-                                      title={platformVulnId}
-                                    >
-                                      {platformVulnId}
-                                    </span>
-                                  ) : null}
-                                </div>
+                              {severity ? (
+                                <StatusBadge domain="severity" value={severity} dot />
                               ) : (
                                 <span className="text-muted-foreground">{EMPTY_VALUE}</span>
                               )}
                             </TableCell>
                             <TableCell>
-                              <VerificationBadge value={submission.verification} />
-                            </TableCell>
-                            <TableCell className="tabular-nums">{attempts}</TableCell>
-                            <TableCell className="max-w-[22rem] min-w-[12rem] whitespace-normal">
-                              {lastErrorCode || lastError ? (
-                                <div className="flex min-w-0 flex-col gap-0.5">
-                                  {lastErrorCode ? (
-                                    <span className="break-all font-mono text-[11px] text-destructive">
-                                      {lastErrorCode}
-                                    </span>
-                                  ) : null}
-                                  {lastError ? (
-                                    <span
-                                      className="line-clamp-2 break-words text-muted-foreground text-xs"
-                                      title={lastError}
-                                    >
-                                      {lastError}
-                                    </span>
-                                  ) : null}
-                                </div>
+                              {(sub.platform_code ?? "").trim() ? (
+                                <span className="font-mono text-xs">{(sub.platform_code ?? "").trim()}</span>
                               ) : (
                                 <span className="text-muted-foreground">{EMPTY_VALUE}</span>
                               )}
+                            </TableCell>
+                            <TableCell>
+                              {(sub.platform_vuln_id ?? "").trim() ? (
+                                <span
+                                  className="block max-w-[15rem] truncate font-mono text-[11px] text-muted-foreground"
+                                  title={(sub.platform_vuln_id ?? "").trim()}
+                                >
+                                  {(sub.platform_vuln_id ?? "").trim()}
+                                </span>
+                              ) : (
+                                <span className="text-muted-foreground">{EMPTY_VALUE}</span>
+                              )}
+                            </TableCell>
+                            <TableCell>
+                              <Badge variant="outline" className="font-normal">
+                                {(sub.verification ?? "").trim() || EMPTY_VALUE}
+                              </Badge>
+                            </TableCell>
+                            <TableCell className="whitespace-nowrap text-xs tabular-nums">
+                              {submittedAt || <span className="text-muted-foreground">{EMPTY_VALUE}</span>}
                             </TableCell>
                             <TableCell className="pr-4 lg:pr-6">
-                              {updatedAt ? (
-                                <span className="whitespace-nowrap text-xs tabular-nums">{updatedAt}</span>
-                              ) : (
-                                <span className="text-muted-foreground">{EMPTY_VALUE}</span>
-                              )}
+                              <Button type="button" size="sm" variant="ghost" onClick={() => openState(sub)}>
+                                <EyeIcon className="size-3.5" aria-hidden="true" />
+                                {t("vulnhubSync.column.viewState")}
+                              </Button>
                             </TableCell>
                           </TableRow>
                         );
                       })}
                     </TableBody>
                   </Table>
-                </>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        ) : (
+          <Card className="gap-0 overflow-hidden py-0">
+            <CardHeader className="border-b px-4 py-3 lg:px-6">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <CardDescription className="max-w-3xl leading-relaxed">
+                  {t("vulnhubSync.records.description")}
+                </CardDescription>
+                <span className="text-muted-foreground text-xs tabular-nums">
+                  {t("vulnhubSync.count", { count: submissions.length })}
+                </span>
+              </div>
+            </CardHeader>
+            <CardContent className="px-0">
+              {loading && submissions.length === 0 ? (
+                <TableSkeleton label={t("vulnhubSync.tabs.records")} />
+              ) : submissions.length === 0 ? (
+                <EmptyState
+                  icon={HistoryIcon}
+                  title={t("vulnhubSync.empty.recordsTitle")}
+                  description={t("vulnhubSync.empty.recordsDescription")}
+                  action={
+                    <Button asChild size="sm" variant="outline">
+                      <Link href="/function/findings">
+                        <SendIcon className="size-3.5" aria-hidden="true" />
+                        {t("vulnhubSync.openFindings")}
+                      </Link>
+                    </Button>
+                  }
+                />
+              ) : (
+                <div className="overflow-x-auto">
+                  <Table className="min-w-[1040px]">
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead className="pl-4 lg:pl-6">{t("vulnhubSync.column.finding")}</TableHead>
+                        <TableHead>{t("vulnhubSync.column.state")}</TableHead>
+                        <TableHead>{t("vulnhubSync.column.platformCode")}</TableHead>
+                        <TableHead>{t("vulnhubSync.column.attempts")}</TableHead>
+                        <TableHead>{t("vulnhubSync.column.lastError")}</TableHead>
+                        <TableHead>{t("vulnhubSync.column.updatedAt")}</TableHead>
+                        <TableHead className="pr-4 lg:pr-6">{t("vulnhubSync.column.actions")}</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {submissions.map((sub) => {
+                        const updatedAt = formatTimestamp(sub.updated_at ?? sub.created_at, locale);
+                        const errorCode = (sub.last_error_code ?? "").trim();
+                        const errorMessage = (sub.last_error ?? "").trim();
+                        return (
+                          <TableRow key={sub.id}>
+                            <TableCell className="max-w-[20rem] pl-4 lg:pl-6">
+                              <div className="flex min-w-0 flex-col gap-0.5">
+                                <Link
+                                  href={`/function/findings/detail?id=${encodeURIComponent(String(sub.finding_id))}`}
+                                  className="inline-flex max-w-full items-center gap-1 font-medium text-primary hover:underline"
+                                  title={findingLabel(sub)}
+                                >
+                                  <span className="truncate">{findingLabel(sub)}</span>
+                                  <ArrowUpRightIcon className="size-3 shrink-0" aria-hidden="true" />
+                                </Link>
+                                <span className="text-muted-foreground text-xs tabular-nums">#{sub.finding_id}</span>
+                              </div>
+                            </TableCell>
+                            <TableCell>
+                              <Badge
+                                variant="outline"
+                                className={cn("font-normal", vulnhubStateBadgeClass(sub.state))}
+                                title={vulnhubStateLabel(sub.state, t)}
+                              >
+                                {vulnhubStateLabel(sub.state, t)}
+                              </Badge>
+                            </TableCell>
+                            <TableCell>
+                              {(sub.platform_code ?? "").trim() ? (
+                                <span className="font-mono text-xs">{(sub.platform_code ?? "").trim()}</span>
+                              ) : (sub.platform_vuln_id ?? "").trim() ? (
+                                <span
+                                  className="inline-flex items-center gap-1 text-muted-foreground text-xs"
+                                  title={(sub.platform_vuln_id ?? "").trim()}
+                                >
+                                  <span className="max-w-[10rem] truncate font-mono">
+                                    {(sub.platform_vuln_id ?? "").trim()}
+                                  </span>
+                                </span>
+                              ) : (
+                                <span className="text-muted-foreground">{EMPTY_VALUE}</span>
+                              )}
+                            </TableCell>
+                            <TableCell className="tabular-nums">
+                              {Number.isFinite(Number(sub.attempts)) ? Number(sub.attempts) : 0}
+                            </TableCell>
+                            <TableCell className="max-w-[22rem] min-w-[12rem] whitespace-normal">
+                              {errorCode || errorMessage ? (
+                                <div className="flex min-w-0 flex-col gap-0.5">
+                                  {errorCode ? (
+                                    <span className="break-all font-mono text-[11px] text-destructive">{errorCode}</span>
+                                  ) : null}
+                                  {errorMessage ? (
+                                    <span
+                                      className="line-clamp-2 break-words text-muted-foreground text-xs"
+                                      title={errorMessage}
+                                    >
+                                      {errorMessage}
+                                    </span>
+                                  ) : null}
+                                </div>
+                              ) : (
+                                <span className="text-muted-foreground">{EMPTY_VALUE}</span>
+                              )}
+                            </TableCell>
+                            <TableCell className="whitespace-nowrap text-xs tabular-nums">
+                              {updatedAt || <span className="text-muted-foreground">{EMPTY_VALUE}</span>}
+                            </TableCell>
+                            <TableCell className="pr-4 lg:pr-6">
+                              <Button type="button" size="sm" variant="ghost" onClick={() => openState(sub)}>
+                                <EyeIcon className="size-3.5" aria-hidden="true" />
+                                {t("vulnhubSync.column.viewState")}
+                              </Button>
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
+                    </TableBody>
+                  </Table>
+                </div>
               )}
             </CardContent>
           </Card>
         )}
       </Tabs>
 
-      {detailTarget ? (
-        <VulnDetailDialog
-          key={detailTarget.id}
-          target={detailTarget}
-          projects={projects}
-          onClose={() => setDetailTarget(null)}
-        />
+      {lastLoadedAt ? (
+        <p className="text-muted-foreground text-xs tabular-nums">
+          {t("vulnhubSync.updatedAt", { time: formatTimestamp(lastLoadedAt, locale) })}
+        </p>
       ) : null}
+
+      <VulnhubFindingStateDialog
+        open={stateTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setStateTarget(null);
+        }}
+        finding={stateTarget}
+      />
     </div>
   );
 }

@@ -57,7 +57,20 @@
   - **修复**：`client/vulnhub.Status` 改用 `POST /artex/heartbeat` 并映射为 ARTEX actor（平台 `/auth/me` 仅 JWT，服务密钥恒 401，之前「测试连接」会 502）；`restart_required` 对 base_url 做归一化比较（保存未改动的设置不再误报需重启）。
 - **测试/构建**：`client/vulnhub` 全绿（含 ListProjects 6 项）；`server -run 'Vulnhub|SelfUpdateDisabled|...'` 全绿（含 settings 16 项：round-trip/掩码/未知键保留/0600/验证/重启语义/项目分页）；`i18n.test.cjs` 14/14；`npx tsc --noEmit` 0；`NEXT_EXPORT=1 npx next build` 0（36 静态页）；`go build ./...`、`go vet` 0。注：`npm run test:i18n` 仍有一个干净基线可复现的既有 `screen-pages` intelligence 用例失败（与本次无关）。
 
-### 峰巢漏洞获取/提交功能落地（v0.3.43-vulnhub.7，2026-12-24）
+### 仅保留「发现漏洞 → 提交漏洞」：移除峰巢拉取，新增峰巢同步页（v0.3.43-vulnhub.8，2026-12-24）
+
+- **用户最终口径**：ARTEX 与峰巢的交互**仅包含发现漏洞、提交漏洞**；**不提供从峰巢获取漏洞的功能，不提供获取攻击链路的功能**；「峰巢同步」页只展示提交到峰巢的漏洞与提交记录。
+- **移除** v7 的「峰巢漏洞」页面与侧栏入口（`/function/vulnhub` v7 远端列表/详情/证据 + 提交记录页）、`vulnhub-page-messages.ts`；移除前端 `vulnhubVulns / vulnhubVuln / vulnhubVulnEvidences` 方法及 `VulnhubVuln*` 类型；不再新增攻击链路/复测/双向拉取页面（v8 中途的链条/复测/同步拉取 UI 尝试未写入仓库、未合并）。
+- **新增「峰巢同步」页**（仍为 `/function/vulnhub`，侧栏「功能 → 峰巢同步」）：**只读本地数据**，不调用任何峰巢漏洞/链路/复测拉取接口：
+  - 数据源：`GET /api/vulnhub/submissions`（本地提交映射/记录，含 finding 名称/严重性/平台编号/verification/attempts/error）、`GET /api/vulnhub/status`（配置/自动提交状态/计数）、`api.findingStats()`（本地发现数）、`GET /api/exploration/findings/{id}/vulnhub`（详情 Dialog 的 submission + events）。
+  - Tab **已提交漏洞**：只列 `platform_vuln_id` 非空的提交映射（成功提交到峰巢的漏洞），含 finding 链接、严重性、平台编号、平台漏洞 ID、验证级别、提交时间、查看状态。
+  - Tab **提交记录**：列全部本地提交尝试（成功/失败/门禁拦截/冲突/熔断等），含状态徽标、平台编号、尝试次数、最近错误、更新时间、查看状态。
+  - 空态引导去「发现」页提交；顶部说明「同步方向：ARTEX 发现 → 峰巢」+「本页只读本地，不调用峰巢拉取接口」；未配置提示 + 设置链接；配置/自动提交状态卡。
+  - 保留 Findings 页 v7 的提交能力：行内峰巢按钮（提交/查看状态）、状态徽标、勾选「提交峰巢」（逐条/批量异步、缺失要素显示）两个 Dialog 全部保留；仅提交相关 API 保留（`vulnhubSubmissions / vulnhubFindingState / submitFindingToVulnhub / bulkVulnhubSubmit / vulnhubJob` 等）。
+- **边界**：后端历史上已存在的峰巢只读路由（vulns/chains/retest/tickets/evidences 等 SDK/HTTP）未在本轮删除，但前端已无页面、无 nav、无方法调用；如要求服务端也下线需另行处理（会影响既有 parity 测试/文档）。
+- 验证：`npx tsc --noEmit` 0；`i18n.test.cjs` 14/14（新 Sync 页纳入 migrated list，移除已删页面条目）；`NEXT_EXPORT=1 npx next build` 0（`/function/vulnhub` 重新生成）；Go 无变更。
+
+### 峰巢漏洞获取/提交功能落地（已由 v0.3.43-vulnhub.8 移除拉取部分，历史记录；v0.3.43-vulnhub.7，2026-12-24）
 
 - **新增「峰巢漏洞」控制台页面** `/function/vulnhub`（侧栏「功能 → 峰巢漏洞」，`Send` 图标）。顶部连接状态/配置提示；两个 Tab：
   - **峰巢漏洞**：`GET /api/vulnhub/vulns` 只读拉取峰巢漏洞列表，支持项目/搜索/严重性/状态/flowState 筛选、分页（10/20/50）、刷新、空/错误态；点击行/查看打开详情 Dialog，`GET /api/vulnhub/vulns/{id}` + `GET /api/vulnhub/vulns/{id}/evidences` 展示编号/标题/严重性/流程/位置/外部 ID/项目归属/证据（文件名/类型/大小/说明）；明确标注「只读获取，不写入 ARTEX 本地发现」。
