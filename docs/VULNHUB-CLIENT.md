@@ -445,7 +445,7 @@ ARTEX 控制台 **系统配置** 左侧目录新增独立子页面 **峰巢对�
 
 - **状态卡**：已配置/未配置；online/offline（`/api/vulnhub/status.heartbeat`）；halted 横幅 + 「解除熔断」（`POST /api/vulnhub/halt/clear`）；范围守卫 active / allowed_entries / summary；心跳版本、上次成功/尝试时间、出口 IP、项目数、config path。
 - **测试连接**：调用 `POST /api/vulnhub/test`（默认项目→首个已选项目），展示 actor/project/scope 与耗时；成功会清旧 halt。
-- **连接设置**：峰巢地址 `base_url`、服务密钥 `api_key`（password 输入，仅回显 `api_key_hint`；**留空=保持原密钥**，不回填、不落日志）、实例 ID `instance_id`；`env_overrides` 非空时显示环境变量覆盖警告。
+- **连接设置**：峰巢地址 `base_url`（设置页显示域名级地址，如 `https://vuln.sunglowsec.com/`；连接层自动补 `/api/v1`）、服务密钥 `api_key`（password 输入，仅回显 `api_key_hint`；**留空=保持原密钥**，不回填、不落日志）、**实例标签（中台 clientKey）只读**（`instance_id` 取峰巢中台生成的 `clientKey`，如 `artex-85972e38`，写入 externalId 实例段；不在设置页手工修改）；`env_overrides` 非空时显示环境变量覆盖警告。
 - **项目授权**：`GET /api/vulnhub/projects` 列出当前密钥已授权项目（名称/编号/阶段）；勾选 = `project_ids`，支持全选/清空；列表不可用时保留已存 ID；默认项目下拉只列已选项目（保存校验 default ∈ project_ids）；提示新增授权需到峰巢「认证管理 → API 管理 → ARTEX API」。
 - **提交/守卫**：`auto_submit`（自动初测提交）、`block_new_in_retest`（复测期禁新发现）、`bulk_async`（批量异步）、`scope_guard`（范围硬守卫）、`timeout_seconds`（1–300）。
 - **保存**：
@@ -469,3 +469,10 @@ ARTEX 控制台 **系统配置** 左侧目录新增独立子页面 **峰巢对�
 - 重启会中断正在运行的任务；页面有按钮说明。未知项目阶段/status 原样显示；halt message/summary/config path 原样显示。
 - `api_key` 输入永远不会回显已存 key（仅 hint）；无单独"清除密钥"按钮（可通过峰巢吊销 + 换 key/手动编辑 config）。
 - Windows 上 Go 的 0600 权限位不可表达（Unix 强制 0600）；环境变量覆盖时保存文件仍可能被 env 覆盖，页面显示 `env_overrides` 警告。
+
+### 15.4 域名地址与中台实例标签（v0.3.43-vulnhub.5）
+
+- **峰巢使用域名对接 `https://vuln.sunglowsec.com/`**：`config.json` 的 `vulnhub.baseUrl` 存域名地址（可带末尾 `/`）；`config.LoadVulnhub`/`vulnhub.New` 仍统一归一化为 `https://vuln.sunglowsec.com/api/v1`。设置页的「峰巢地址」输入框通过 `baseUrlForDisplay` 剥离 effective URL 末尾 `/api/v1` 并保留末尾 `/`，显示 `https://vuln.sunglowsec.com/`；保存时提交域名地址。`restart_required` 对 URL 归一化比较，避免仅路径写法不同导致误报重启。
+- **实例标签（中台 clientKey）**：设置页字段改名「实例标签（中台 clientKey）」，**只读**；值来自峰巢中台 API 管理里该 ARTEX 实例的 `clientKey`（`10.14.0.205` = `artex-85972e38`），不是自由输入的 IP/主机名；写入提交 `externalId` 的实例段（`artex:<instanceId>:finding:<id>`）。不再在设置页编辑 `instance_id`；更换实例身份请在峰巢中台处理并同步 `config.json`。
+- 部署后 205 配置：`baseUrl=https://vuln.sunglowsec.com/`、`instanceId=artex-85972e38`、`projectIds` 仍为 18 个已授权项目、default `cmxfi4q4100rdmnb8ohl75snk`、scopeGuard=true。
+- **范围刷新节流**：`LoadProjectScope` 每次刷新会按 18 个项目拉 targets/assets（约 50 请求）；默认每 5 分钟刷新在 2026-12-24 触发 CDN/WAF（SafeLine 468 人机验证）对 10.14.0.x 出口的限流。部署在 205 增加 systemd drop-in `10-vulnhub-cooldown.conf`：`ARTEX_VULNHUB_SCOPE_REFRESH_SECONDS=3600`、`ARTEX_VULNHUB_HEARTBEAT_SECONDS=120`，降低对中台的周期请求；范围策略仍在启动时立即加载一次。若换 IP/白名单后仍被 468 挑战，请在中台 WAF/雷池放行 ARTEX 出口 IP；客户端对 468 已按错误重试（不误判为密钥吊销）。

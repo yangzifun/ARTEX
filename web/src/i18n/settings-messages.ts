@@ -1040,8 +1040,8 @@ export const settingsMessages = {
   "settings.vulnhub.connection.baseUrl": ["峰巢地址", "VulnHub URL"],
   "settings.vulnhub.connection.baseUrlPlaceholder": ["https://vuln.example.com", "https://vuln.example.com"],
   "settings.vulnhub.connection.baseUrlHelp": [
-    "峰巢平台地址（http/https）。末尾的 /api/v1 可省略，保存后会自动补全。",
-    "Base URL of the VulnHub platform (http/https). The trailing /api/v1 may be omitted; it is added automatically on save.",
+    "峰巢域名地址（http/https），例如 https://vuln.sunglowsec.com/；末尾的 /api/v1 无需填写，连接层会自动补全。",
+    "VulnHub domain URL (http/https), e.g. https://vuln.sunglowsec.com/. The trailing /api/v1 may be omitted; the client appends it automatically.",
   ],
   "settings.vulnhub.connection.apiKey": ["服务密钥（API Key）", "Service key (API Key)"],
   "settings.vulnhub.connection.apiKeyPlaceholder": [
@@ -1062,11 +1062,11 @@ export const settingsMessages = {
   ],
   "settings.vulnhub.connection.apiKeySet": ["已设置", "Set"],
   "settings.vulnhub.connection.apiKeyUnset": ["未设置", "Not set"],
-  "settings.vulnhub.connection.instanceId": ["实例标识", "Instance ID"],
+  "settings.vulnhub.connection.instanceId": ["实例标签（中台 clientKey）", "Instance label (platform clientKey)"],
   "settings.vulnhub.connection.instanceIdPlaceholder": ["default", "default"],
   "settings.vulnhub.connection.instanceIdHelp": [
-    "用于在峰巢区分多个 ARTEX 实例；留空时使用 default。",
-    "Identifies this ARTEX instance in VulnHub; defaults to “default” when empty.",
+    "由峰巢中台生成并用于区分 ARTEX 实例的 clientKey（如 artex-xxxxxxxx），同时写入提交的 externalId；此处只读，请与中台保持一致。",
+    "The platform-generated clientKey that identifies this ARTEX instance (e.g. artex-xxxxxxxx) and is written into submission externalIds. Read-only here; keep it consistent with VulnHub.",
   ],
   "settings.vulnhub.connection.envTitle": ["环境变量覆盖", "Environment overrides"],
   "settings.vulnhub.connection.envWarning": [
