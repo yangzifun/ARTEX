@@ -495,7 +495,16 @@ func isVulnhubHeaderName(s string) bool {
 // is read per request. Env overrides are deliberately not considered here —
 // restart_required describes whether the saved file needs a restart.
 func vulnhubRestartRequired(before, after config.Vulnhub) bool {
-	if strings.TrimSpace(before.BaseURL) != strings.TrimSpace(after.BaseURL) {
+	// Compare normalized endpoints: GET returns the effective base URL (which
+	// usually carries /api/v1) while config.json may store it without the
+	// suffix. Saving an unchanged form must not report restart_required.
+	normBase := func(s string) string {
+		if n, err := vulnhub.NormalizeBaseURL(strings.TrimSpace(s)); err == nil {
+			return n
+		}
+		return strings.TrimSpace(s)
+	}
+	if normBase(before.BaseURL) != normBase(after.BaseURL) {
 		return true
 	}
 	if strings.TrimSpace(before.APIKey) != strings.TrimSpace(after.APIKey) {

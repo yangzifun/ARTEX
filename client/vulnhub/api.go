@@ -127,14 +127,24 @@ func (c *Client) GetProject(ctx context.Context, projectID string) (*Project, er
 // dedicated ARTEX center endpoint (POST /artex/heartbeat) instead of probing
 // a project.
 
-// Status verifies the credential and returns the current actor. It maps to
-// GET /auth/me and is safe to call as a connectivity/auth probe.
+// Status verifies the credential and returns a synthetic ARTEX actor.
+//
+// The platform's GET /auth/me is JWT-only ("仅登录用户可访问") and rejects
+// service keys with 401. The dedicated ARTEX endpoint is POST /artex/heartbeat:
+// it both authenticates the key and returns the owning client identity, so
+// Status uses it and maps clientId/clientName into the Actor shape. This keeps
+// the settings-page "测试连接" action working with vh_at_ keys.
 func (c *Client) Status(ctx context.Context) (*Actor, error) {
-	var out Actor
-	if err := c.getJSON(ctx, "/auth/me", nil, &out); err != nil {
+	res, err := c.HeartbeatWithOptions(ctx, HeartbeatOptions{})
+	if err != nil {
 		return nil, err
 	}
-	return &out, nil
+	return &Actor{
+		Type:     "artex",
+		UserID:   res.ClientID,
+		Username: res.ClientID,
+		Name:     res.ClientName,
+	}, nil
 }
 
 // PushChain creates or updates an attack chain (idempotent on externalId).
