@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/artex/client/vulnhub"
 	"github.com/Autumn-27/artex/config"
 	"github.com/Autumn-27/artex/guard"
 )
@@ -180,6 +181,48 @@ func TestVulnhubScopeRefreshErrorKeepsPreviousPolicy(t *testing.T) {
 		t.Fatalf("expected a refresh attempt, calls=%d", seen)
 	}
 	scopeTestStop(t, cancel, done)
+}
+
+func TestVulnhubScopeForbiddenDisablesRemoteGuard(t *testing.T) {
+	guard.ClearTargetPolicy()
+	t.Cleanup(guard.ClearTargetPolicy)
+	guard.SetTargetPolicy(guard.NewTargetPolicy([]string{"example.com"}))
+
+	cfg := scopeTestConfig()
+	var mu sync.Mutex
+	logs := []string{}
+	load := func(_ context.Context, _ []string) ([]string, error) {
+		return nil, fmt.Errorf("load scope for project p1 targets: %w", &vulnhub.APIError{
+			Status:  http.StatusForbidden,
+			Message: "ARTEX service key is submission-only: pulling scope is not supported",
+		})
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runVulnhubScopeLoop(ctx, cfg, load, func(format string, args ...any) {
+			mu.Lock()
+			logs = append(logs, fmt.Sprintf(format, args...))
+			mu.Unlock()
+		}, time.Hour)
+	}()
+
+	scopeTestWaitFor(t, "403 clears remote scope guard", func() bool {
+		return guard.CurrentTargetPolicy() == nil
+	})
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("scope loop kept retrying after a permanent 403 permission denial")
+	}
+	cancel()
+	mu.Lock()
+	seen := strings.Join(logs, "\n")
+	mu.Unlock()
+	if !strings.Contains(seen, "scope API forbidden") {
+		t.Fatalf("expected a scope-forbidden log, got: %s", seen)
+	}
 }
 
 func TestVulnhubScopeEmptyScopeFailsClosed(t *testing.T) {

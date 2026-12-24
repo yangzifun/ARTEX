@@ -145,6 +145,8 @@ interface FindingsTableProps {
   vulnhubDirectBusy?: Set<string>;
   /** Display label for the project bound to the finding's task; empty when unbound. */
   vulnhubProjectLabelFor?: (finding: Finding) => string;
+  /** bound = authorized; revoked = saved binding but key authorization revoked (push paused). */
+  vulnhubProjectStateFor?: (finding: Finding) => "bound" | "revoked" | "unbound";
 }
 
 // FindingsTable 是发现列表的表格主体,平铺视图与按任务分组视图共用同一份行渲染
@@ -176,6 +178,7 @@ export function FindingsTable({
   onVulnhubDirect,
   vulnhubDirectBusy,
   vulnhubProjectLabelFor,
+  vulnhubProjectStateFor,
 }: FindingsTableProps) {
   const { ui } = useUITranslation();
 
@@ -215,6 +218,7 @@ export function FindingsTable({
     onVulnhubDirect,
     vulnhubDirectBusy,
     vulnhubProjectLabelFor,
+    vulnhubProjectStateFor,
   };
 
   return (
@@ -266,6 +270,11 @@ export function FindingsTable({
           const vulnhubStateText = submission ? submission.platform_code || vulnhubStateLabel(submission.state, t) : "";
           const vulnhubProjectLabel = vulnhubProjectLabelFor ? vulnhubProjectLabelFor(f) : "";
           const vulnhubDirecting = Boolean(f.finding_id && vulnhubDirectBusy?.has(f.finding_id));
+          const vulnhubProjectState = vulnhubProjectStateFor
+            ? vulnhubProjectStateFor(f)
+            : vulnhubProjectLabel
+              ? "bound"
+              : "unbound";
           const nameNode = f.finding_id ? (
             <Link
               href={`/function/findings/detail?id=${f.finding_id}`}
@@ -331,7 +340,7 @@ export function FindingsTable({
                       nameNode
                     )}
                     <span className="truncate text-xs text-muted-foreground">{f.summary}</span>
-                    {vulnhubProjectLabel ? (
+                    {vulnhubProjectLabel && vulnhubProjectState !== "revoked" ? (
                       <span
                         className="inline-flex min-w-0 items-center gap-1 truncate text-[11px] text-muted-foreground"
                         title={t("vulnhubAction.row.projectLine", { project: vulnhubProjectLabel })}
@@ -339,6 +348,16 @@ export function FindingsTable({
                         <FolderIcon className="size-3 shrink-0" aria-hidden="true" />
                         <span className="truncate">
                           {t("vulnhubAction.row.projectLine", { project: vulnhubProjectLabel })}
+                        </span>
+                      </span>
+                    ) : vulnhubProjectLabel && vulnhubProjectState === "revoked" ? (
+                      <span
+                        className="inline-flex min-w-0 items-center gap-1 truncate text-[11px] text-amber-700 dark:text-amber-400"
+                        title={t("vulnhubAction.row.revokedTitle", { project: vulnhubProjectLabel })}
+                      >
+                        <FolderIcon className="size-3 shrink-0" aria-hidden="true" />
+                        <span className="truncate">
+                          {t("vulnhubAction.row.projectRevokedLine", { project: vulnhubProjectLabel })}
                         </span>
                       </span>
                     ) : null}
@@ -416,7 +435,7 @@ export function FindingsTable({
                         <EyeIcon className="size-4" />
                       </Button>
                     ) : onVulnhubDirect && f.finding_id ? (
-                      vulnhubProjectLabel ? (
+                      vulnhubProjectState === "bound" ? (
                         <Button
                           type="button"
                           size="sm"
@@ -436,6 +455,17 @@ export function FindingsTable({
                             <SendIcon className="size-3.5" aria-hidden="true" />
                           )}
                           {vulnhubDirecting ? t("vulnhubAction.row.busy") : t("vulnhubAction.row.action")}
+                        </Button>
+                      ) : vulnhubProjectState === "revoked" ? (
+                        <Button asChild size="sm" variant="ghost" className="h-7 px-2 text-xs text-amber-700 dark:text-amber-400">
+                          <Link
+                            href="/function/vulnhub#projects"
+                            title={t("vulnhubAction.row.revokedTitle", { project: vulnhubProjectLabel })}
+                            onClick={(event) => event.stopPropagation()}
+                          >
+                            <FolderIcon className="size-3.5" aria-hidden="true" />
+                            {t("vulnhubAction.row.revoked")}
+                          </Link>
                         </Button>
                       ) : (
                         <Button asChild size="sm" variant="ghost" className="h-7 px-2 text-xs">

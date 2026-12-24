@@ -555,3 +555,24 @@ ARTEX 控制台 **系统配置** 左侧目录新增独立子页面 **峰巢对�
 - **实现位置**：`web/src/components/vulnhub-direct-result-dialog.tsx`（新增）；`FindingsTable` 可选 props `onVulnhubDirect / vulnhubDirectBusy / vulnhubProjectLabelFor`；`findings/page.tsx` 加载 `vulnhubProjects`、`vulnhubProjectLabelFor`、`submitFindingDirect`（行内）与 `submitSelectedDirect`（批量）；`vulnhub-action-messages.ts` 新增 `vulnhubAction.row.action/busy/bind/targetTitle/projectLine`、`toolbar.direct*`、`direct.*` 等 zh/en keys；`i18n.test.cjs` 纳入新 Dialog。
 - **边界**：直传不绕过 v10 任务绑定约束；未绑定/未授权项目会失败并提示；直传逐条模式可跨项目，不需要 `bulk-async` 的同项目限制；已提交 finding 需在状态 Dialog 中重新提交。
 - **验证**：`tsc` 0；i18n 14/14；Next build 0；`screen-pages` PASS；Go 无改动。
+
+### 15.12 峰巢解除密钥授权：软连接保留、暂停推送 + 仅提交密钥适配（v0.3.43-vulnhub.12）
+
+- **背景**：峰巢已在平台侧解除当前 ARTEX 密钥对部分项目的授权（`GET /projects` 当前只返回实际授权项目），并把 ARTEX 服务密钥限制为**仅可提交发现漏洞**：`GET /projects/{id}/targets` / `/assets` 返回 403 `ARTEX 服务密钥仅可用于提交发现漏洞：不支持从峰巢获取漏洞、获取攻击链路等其它接口`。旧第1次 scope 刷新遇 403 会 fail-closed（allowed=0，影响发现）。
+- **软连接不删除**：
+  - 本地 `vulnhub.projectIds`（18 个保存值，含当前未授权的「已保存」项）保留；项目授权列表继续显示 fallback 已保存行，不自动清理。
+  - 任务↔项目绑定 `settings.vulnhub_task_projects` 保留；未授权项目的绑定不被清空/不视为未绑定。
+- **暂停推送（真实提交前校验平台当前授权 `GET /projects`）**：
+  - 新增 `server/vulnhub_project_auth.go`：`vulnhubAuthorizedProjects` / `vulnhubProjectPushAuthorization` / `vulnhubProjectAuthFailureBody`。
+  - 单条 `POST /exploration/findings/{id}/vulnhub/submit`：绑定项目不在当前授权 → `409 {"code":"PROJECT_AUTHORIZATION_REVOKED"}`；查询授权失败 → `502 {"code":"PROJECT_AUTH_CHECK_FAILED"}`（fail-closed，不推送）；不删绑定。
+  - `POST /api/vulnhub/vulns/bulk-async`：同上（对任务绑定项目或显式 projectId）。
+  - autoSubmit：绑定项目已解除授权/授权查询失败 → 跳过并记日志（保留绑定）；授权恢复后下次自动恢复。
+  - `/api/vulnhub/test`：未指定 projectId 时使用平台当前授权的第一个项目；显式指定未授权项目会按平台 `ARTEX_PROJECT_DENIED` 失败。
+- **UI**：
+  - Findings 行：已绑定但授权解除 → `峰巢项目：<id>（授权已解除，暂停推送）`（amber）+ 行内 **「授权已解除」** 链接（→ `/function/vulnhub#projects`），不显示「传给项目」、不触发推送；批量直传仍会记录这些 finding 为失败（`PROJECT_AUTHORIZATION_REVOKED`）并提示绑定保留；提交 Dialog 检测当前授权，禁用提交并提示「已解除授权，暂停推送」+ 查看项目授权。
+  - 任务面板：绑定项目当前未授权时仍显示已绑定，行内/选项标注 `（授权已解除，暂停推送）`，不当作未绑定；授权恢复后自动可提交。
+- **仅提交密钥 → 远程 scope guard 停用**：
+  - `runVulnhubScopeLoop` 遇 scope 加载 `403`（`vulnhub.IsStatus(err, 403)`）时 `guard.ClearTargetPolicy()`、停止 loop，日志 `scope API forbidden (submit-only key or revoked project grant); project scope guard disabled, discovery continues without remote scope`；不再 fail-closed 阻止发现（本地任务范围/agent 约束仍生效）。新增 `TestVulnhubScopeForbiddenDisablesRemoteGuard`。
+  - host config `vulnhub.scopeGuard=false`；峰巢同步「提交行为」移除范围守卫开关，策略保存固定 `scope_guard:false`。`/api/vulnhub/settings`/status 中 scope_guard 显示 disabled/inactive。
+- **当前环境事实**：平台 `GET /projects` 返回 4 个当前授权项目（峰巢渗透测试等）；保存 projectIds 仍 18，任务映射 `{}`（tasks=0）；`scopeGuard=false`、`defaultProjectId=""`。测试连接改用当前授权项目后应 200。
+- **验证**：`go build ./...`；`go test ./server -run 'VulnhubScope|Vulnhub' -count=1` PASS；`tsc` 0；i18n 14/14；Next build 0；`screen-pages` PASS；实机见部署记录 §14。

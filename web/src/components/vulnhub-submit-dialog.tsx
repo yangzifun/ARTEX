@@ -579,7 +579,17 @@ export function VulnhubSubmitDialog({
     return items;
   }, [fallbackProjectIds, projects]);
 
-  const taskProjectBlocked = requireTaskProject && taskProjectResolution.issue !== "";
+  // The dialog loads the platform's current authorized projects. A task
+  // binding may point at a project whose key authorization was revoked: keep
+  // the binding, but pause pushing until authorization is restored.
+  const taskProjectRevoked =
+    requireTaskProject &&
+    !loading &&
+    !projectsError &&
+    Boolean(taskProjectResolution.projectId) &&
+    !projects.some((project) => project.id === taskProjectResolution.projectId);
+  const taskProjectBlocked =
+    requireTaskProject && (taskProjectResolution.issue !== "" || taskProjectRevoked);
   const canSubmit =
     !loading &&
     !submitting &&
@@ -913,13 +923,17 @@ export function VulnhubSubmitDialog({
                     <p>
                       {taskProjectResolution.issue === "mixed"
                         ? t("vulnhubAction.submit.taskProjectMixed")
-                        : t("vulnhubAction.submit.taskProjectUnbound")}
+                        : taskProjectResolution.issue === "unbound"
+                          ? t("vulnhubAction.submit.taskProjectUnbound")
+                          : t("vulnhubAction.submit.taskProjectRevoked")}
                     </p>
                     <Link
                       href="/function/vulnhub#projects"
                       className="inline-flex items-center gap-1 font-medium underline underline-offset-2"
                     >
-                      {t("vulnhubAction.submit.taskProjectBindAction")}
+                      {taskProjectRevoked
+                        ? t("vulnhubAction.submit.taskProjectReviewAction")
+                        : t("vulnhubAction.submit.taskProjectBindAction")}
                     </Link>
                   </AlertDescription>
                 </Alert>

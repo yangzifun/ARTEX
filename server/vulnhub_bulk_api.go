@@ -156,6 +156,14 @@ func (s *Server) handleVulnhubBulkSubmit(w http.ResponseWriter, r *http.Request,
 			req.ProjectID = taskProject
 		}
 	}
+	if s.m != nil && s.m.pg != nil && strings.TrimSpace(req.ProjectID) != "" {
+		allowed, authErr := s.vulnhubProjectPushAuthorization(r.Context(), req.ProjectID)
+		if authErr != nil || !allowed {
+			status, body := vulnhubProjectAuthFailureBody(req.ProjectID, authErr)
+			writeJSON(w, status, body)
+			return
+		}
+	}
 	svc, ok := vulnhubBulkServiceOrUnavailable(w, newSvc)
 	if !ok {
 		return

@@ -469,6 +469,23 @@ export default function FindingsPage() {
     [taskProjectForFinding, vulnhubProjects],
   );
 
+  const vulnhubAuthorizedProjectIds = React.useMemo(
+    () => new Set(vulnhubProjects.map((project) => project.id)),
+    [vulnhubProjects],
+  );
+
+  // bound = task has a binding and the platform still authorizes it;
+  // revoked = binding is kept as a soft link, but the key lost authorization
+  // (do not push; resume automatically if authorization is restored).
+  const vulnhubProjectStateFor = React.useCallback(
+    (finding: Finding | null | undefined): "bound" | "revoked" | "unbound" => {
+      const projectId = taskProjectForFinding(finding);
+      if (!projectId) return "unbound";
+      return vulnhubAuthorizedProjectIds.has(projectId) ? "bound" : "revoked";
+    },
+    [taskProjectForFinding, vulnhubAuthorizedProjectIds],
+  );
+
   const openVulnhubAction = React.useCallback(
     (finding: Finding) => {
       if (!finding.finding_id) return;
@@ -510,6 +527,7 @@ export default function FindingsPage() {
       const findingId = (finding.finding_id ?? "").trim();
       const name = (finding.name || finding.vulnclass || finding.summary || `#${findingId}`).trim();
       const projectLabel = vulnhubProjectLabelFor(finding);
+      const bindingState = vulnhubProjectStateFor(finding);
       if (!findingId) {
         return {
           findingId: "",
@@ -519,7 +537,17 @@ export default function FindingsPage() {
           message: t("vulnhubAction.direct.noIdMessage"),
         };
       }
-      if (!projectLabel) {
+      if (bindingState === "revoked") {
+        return {
+          findingId,
+          name,
+          projectLabel,
+          ok: false,
+          code: "PROJECT_AUTHORIZATION_REVOKED",
+          message: t("vulnhubAction.direct.revokedMessage"),
+        };
+      }
+      if (bindingState === "unbound" || !projectLabel) {
         return {
           findingId,
           name,
@@ -534,18 +562,22 @@ export default function FindingsPage() {
         const code = (result.platform_code ?? result.platform_vuln_id ?? "").trim();
         return { findingId, name, projectLabel, ok: true, code: code || undefined };
       } catch (error) {
+        const code = error instanceof ApiError ? error.code : undefined;
         return {
           findingId,
           name,
           projectLabel,
           ok: false,
-          code: error instanceof ApiError ? error.code : undefined,
-          message: localizedError(error, t),
+          code,
+          message:
+            code === "PROJECT_AUTHORIZATION_REVOKED"
+              ? t("vulnhubAction.direct.revokedMessage")
+              : localizedError(error, t),
           missing: extractVulnhubMissing(error),
         };
       }
     },
-    [t, vulnhubProjectLabelFor],
+    [t, vulnhubProjectLabelFor, vulnhubProjectStateFor],
   );
 
   const submitFindingDirect = React.useCallback(
@@ -1294,6 +1326,7 @@ export default function FindingsPage() {
     onVulnhubDirect: vulnhubStatus?.configured ? submitFindingDirect : undefined,
     vulnhubDirectBusy,
     vulnhubProjectLabelFor: vulnhubStatus?.configured ? vulnhubProjectLabelFor : undefined,
+    vulnhubProjectStateFor: vulnhubStatus?.configured ? vulnhubProjectStateFor : undefined,
   };
 
   // 平铺视图与资产视图右侧是同一张表 + 同一份分页,只是筛选条件不同。

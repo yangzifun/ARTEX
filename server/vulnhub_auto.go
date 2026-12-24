@@ -53,6 +53,15 @@ func (s *Server) kickVulnhubAuto(findingID int64, trigger string) {
 		log.Printf("[vulnhub] autoSubmit enabled but task has no VulnHub sync project; skip finding #%d (bind one in VulnHub Sync → Projects & tasks)", findingID)
 		return
 	}
+	allowed, authErr := s.vulnhubProjectPushAuthorization(context.Background(), projectID)
+	if authErr != nil {
+		log.Printf("[vulnhub] auto submit finding #%d: cannot verify project authorization, skipping push (binding kept): %v", findingID, authErr)
+		return
+	}
+	if !allowed {
+		log.Printf("[vulnhub] auto submit finding #%d: platform revoked key authorization for project %s; skipping push (task binding and saved project link kept)", findingID, projectID)
+		return
+	}
 	go func() {
 		defer func() {
 			if rec := recover(); rec != nil {

@@ -66,7 +66,6 @@ interface PolicyFormState {
   autoSubmit: boolean;
   blockNewInRetest: boolean;
   bulkAsync: boolean;
-  scopeGuard: boolean;
   timeoutSeconds: string;
 }
 
@@ -75,7 +74,6 @@ const EMPTY_FORM: PolicyFormState = {
   autoSubmit: false,
   blockNewInRetest: true,
   bulkAsync: false,
-  scopeGuard: false,
   timeoutSeconds: String(DEFAULT_TIMEOUT_SECONDS),
 };
 
@@ -108,7 +106,6 @@ function formFromSettings(settings: VulnhubSettings): PolicyFormState {
     autoSubmit: Boolean(settings.auto_submit),
     blockNewInRetest: settings.block_new_in_retest !== false,
     bulkAsync: Boolean(settings.bulk_async),
-    scopeGuard: Boolean(settings.scope_guard),
     timeoutSeconds: String(Number.isFinite(timeout) && timeout > 0 ? timeout : DEFAULT_TIMEOUT_SECONDS),
   };
 }
@@ -120,7 +117,6 @@ function sameForm(a: PolicyFormState, b: PolicyFormState): boolean {
     a.autoSubmit === b.autoSubmit &&
     a.blockNewInRetest === b.blockNewInRetest &&
     a.bulkAsync === b.bulkAsync &&
-    a.scopeGuard === b.scopeGuard &&
     a.timeoutSeconds.trim() === b.timeoutSeconds.trim() &&
     aProjects.size === bProjects.size &&
     [...aProjects].every((id) => bProjects.has(id))
@@ -142,7 +138,9 @@ function buildPayload(form: PolicyFormState, restart: boolean): VulnhubSettingsU
     auto_submit: form.autoSubmit,
     block_new_in_retest: form.blockNewInRetest,
     bulk_async: form.bulkAsync,
-    scope_guard: form.scopeGuard,
+    // Platform keys are submission-only now: /projects/{id}/targets is 403,
+    // so the remote project scope guard is always disabled on save.
+    scope_guard: false,
     timeout_seconds: Number(form.timeoutSeconds.trim()),
     restart,
   };
@@ -1184,27 +1182,6 @@ export function VulnhubProjectsPanel({
                   />
 
                   <SettingRow
-                    htmlFor="vulnhub-scope-guard"
-                    title={t("vulnhubProjectsPanel.scopeGuard.label")}
-                    badge={
-                      <Badge variant="outline" className="font-normal text-[10px]">
-                        {t("vulnhubProjectsPanel.restartBadge")}
-                      </Badge>
-                    }
-                    description={t("vulnhubProjectsPanel.scopeGuard.help")}
-                    descriptionId="vulnhub-scope-guard-help"
-                    control={
-                      <Switch
-                        id="vulnhub-scope-guard"
-                        checked={form.scopeGuard}
-                        onCheckedChange={(checked) => updateForm({ scopeGuard: checked })}
-                        disabled={!canEditPolicy}
-                        aria-describedby="vulnhub-scope-guard-help"
-                      />
-                    }
-                  />
-
-                  <SettingRow
                     htmlFor="vulnhub-timeout"
                     title={t("vulnhubProjectsPanel.timeout.label")}
                     description={t("vulnhubProjectsPanel.timeout.help")}
@@ -1502,6 +1479,7 @@ export function VulnhubProjectsPanel({
                       const isStale = raw !== "" && !authorizedProjectIds.includes(raw);
                       const selected = raw !== "" && !isStale ? raw : "";
                       const isUnbound = selected === "";
+                      const isRevoked = !isStale && selected !== "" && projectById.size > 0 && !projectById.has(selected);
                       const rowSaving = Boolean(savingTasks[taskId]);
                       const selectDisabled = !canEditTask || authorizedProjectIds.length === 0 || rowSaving;
                       return (
@@ -1551,6 +1529,9 @@ export function VulnhubProjectsPanel({
                                   {authorizedProjectIds.map((projectId) => (
                                     <SelectItem key={projectId} value={projectId}>
                                       {projectLabelForId(projectId)}
+                                      {projectById.size > 0 && !projectById.has(projectId)
+                                        ? t("vulnhubProjectsPanel.tasks.revokedSuffix")
+                                        : null}
                                     </SelectItem>
                                   ))}
                                 </SelectContent>
@@ -1569,6 +1550,11 @@ export function VulnhubProjectsPanel({
                             {isStale ? (
                               <p className="max-w-72 text-amber-700 text-xs leading-relaxed sm:text-right dark:text-amber-400">
                                 {t("vulnhubProjectsPanel.tasks.staleHint")}
+                              </p>
+                            ) : null}
+                            {isRevoked ? (
+                              <p className="max-w-72 text-amber-700 text-xs leading-relaxed sm:text-right dark:text-amber-400">
+                                {t("vulnhubProjectsPanel.tasks.revokedHint")}
                               </p>
                             ) : null}
                             {!isStale && isUnbound && authorizedProjectIds.length > 0 ? (

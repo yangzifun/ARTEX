@@ -221,6 +221,15 @@ export const vulnhubActionMessages: Record<string, readonly [string, string]> = 
   ],
   "vulnhubAction.row.targetTitle": ["传给项目：{{project}}", "Send to project: {{project}}"],
   "vulnhubAction.row.projectLine": ["峰巢项目：{{project}}", "VulnHub project: {{project}}"],
+  "vulnhubAction.row.projectRevokedLine": [
+    "峰巢项目：{{project}}（授权已解除，暂停推送）",
+    "VulnHub project: {{project}} (authorization revoked; push paused)",
+  ],
+  "vulnhubAction.row.revoked": ["授权已解除", "Authorization revoked"],
+  "vulnhubAction.row.revokedTitle": [
+    "峰巢已解除该密钥对项目 {{project}} 的授权，已暂停推送；任务绑定与已保存的项目链接保留，授权恢复后可继续。",
+    "The key's authorization for project {{project}} was revoked on VulnHub, so pushing is paused. The task binding and saved project link are retained and resume once authorization is restored.",
+  ],
   "vulnhubAction.toolbar.direct": ["传给项目", "Send to project"],
   "vulnhubAction.toolbar.directTitle": [
     "所选漏洞直接传给各自任务绑定的项目（已提交的会跳过）",
@@ -255,4 +264,13 @@ export const vulnhubActionMessages: Record<string, readonly [string, string]> = 
     "The task has no sync project binding, so it cannot be submitted. Bind the task under VulnHub Sync → Projects & tasks first.",
   ],
   "vulnhubAction.direct.noIdMessage": ["该漏洞缺少 finding ID，无法提交。", "This finding has no finding ID and cannot be submitted."],
+  "vulnhubAction.direct.revokedMessage": [
+    "峰巢已解除该项目的密钥授权，已暂停推送；任务绑定与已保存的项目链接保留，授权恢复后可继续。",
+    "The key's authorization for this project was revoked on VulnHub, so pushing is paused. The task binding and saved project link are retained and resume once authorization is restored.",
+  ],
+  "vulnhubAction.submit.taskProjectRevoked": [
+    "峰巢已解除该项目的密钥授权，已暂停推送；任务绑定保留，授权恢复后可继续。",
+    "The key's authorization for this project was revoked on VulnHub, so pushing is paused. The task binding is retained and resumes once authorization is restored.",
+  ],
+  "vulnhubAction.submit.taskProjectReviewAction": ["查看项目授权", "Review project authorization"],
 };
