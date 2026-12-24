@@ -984,7 +984,6 @@ export const settingsMessages = {
   "settings.vulnhub.status.heartbeatVersion": ["心跳版本", "Heartbeat version"],
   "settings.vulnhub.status.lastSuccess": ["最近成功", "Last success"],
   "settings.vulnhub.status.lastAttempt": ["最近尝试", "Last attempt"],
-  "settings.vulnhub.status.egressIp": ["出口 IP", "Egress IP"],
   "settings.vulnhub.status.scopeGuard": ["项目范围守卫", "Scope guard"],
   "settings.vulnhub.status.scopeGuardActive": [
     "已启用 · {{entries}} 条允许范围",
