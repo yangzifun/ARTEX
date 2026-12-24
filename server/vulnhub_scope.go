@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"log"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
@@ -188,11 +189,25 @@ func runVulnhubScopeLoop(ctx context.Context, cfg config.Vulnhub, load func(cont
 		logf = func(string, ...any) {}
 	}
 	installed := guard.CurrentTargetPolicy() != nil
+	disabled := false
 	apply := func() {
 		scope, err := load(ctx, cfg.ProjectIDs)
 		if err != nil {
 			if ctx.Err() != nil {
 				return // shutting down: do not log a cancellation as a refresh failure
+			}
+			// The platform has restricted ARTEX service keys to submission-only:
+			// /projects/{id}/targets and /assets now return 403 (or a stale
+			// project grant returns ARTEX_PROJECT_DENIED). Remote target scope
+			// can no longer be loaded, so fail-closed would block all discovery.
+			// Clear the guard and stop the loop instead of retrying a permanent
+			// permission error; local task scope / agent safeguards still apply.
+			if vulnhub.IsStatus(err, http.StatusForbidden) {
+				guard.ClearTargetPolicy()
+				installed = false
+				disabled = true
+				logf("[vulnhub-scope] scope API forbidden (submit-only key or revoked project grant); project scope guard disabled, discovery continues without remote scope: %v", err)
+				return
 			}
 			if !installed {
 				guard.SetTargetPolicy(guard.NewTargetPolicy(nil))
@@ -215,6 +230,11 @@ func runVulnhubScopeLoop(ctx context.Context, cfg config.Vulnhub, load func(cont
 			policy.Summary(), len(scope), len(cfg.ProjectIDs))
 	}
 	apply()
+	// A permanent permission denial cleared the policy and returned from apply;
+	// stop instead of scheduling more doomed refreshes.
+	if disabled {
+		return
+	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {

@@ -57,6 +57,27 @@
   - **修复**：`client/vulnhub.Status` 改用 `POST /artex/heartbeat` 并映射为 ARTEX actor（平台 `/auth/me` 仅 JWT，服务密钥恒 401，之前「测试连接」会 502）；`restart_required` 对 base_url 做归一化比较（保存未改动的设置不再误报需重启）。
 - **测试/构建**：`client/vulnhub` 全绿（含 ListProjects 6 项）；`server -run 'Vulnhub|SelfUpdateDisabled|...'` 全绿（含 settings 16 项：round-trip/掩码/未知键保留/0600/验证/重启语义/项目分页）；`i18n.test.cjs` 14/14；`npx tsc --noEmit` 0；`NEXT_EXPORT=1 npx next build` 0（36 静态页）；`go build ./...`、`go vet` 0。注：`npm run test:i18n` 仍有一个干净基线可复现的既有 `screen-pages` intelligence 用例失败（与本次无关）。
 
+### 峰巢解除密钥授权：软连接保留、暂停推送 + 适配仅提交密钥（v0.3.43-vulnhub.12，2026-12-24）
+
+- **授权解除 → 暂停推送，软连接不删**：峰巢 `/projects` 返回密钥当前实际授权项目（当前 4 个），本地保存的 `vulnhub.projectIds`（18 个，含已解除的「已保存」项）与任务↔项目绑定（`settings.vulnhub_task_projects`）全部保留，不清理、不重置。真实提交前查询平台当前授权：
+  - 单条提交 / bulk-async：任务绑定项目不在当前授权列表 → `409 PROJECT_AUTHORIZATION_REVOKED`；查询授权状态失败 → `502 PROJECT_AUTH_CHECK_FAILED`（fail-closed，不推送）；不删除任务绑定/保存项目。
+  - autoSubmit：任务绑定项目被解除授权时跳过并记日志（保留绑定；恢复授权后自动恢复提交）。
+  - `/api/vulnhub/test`：未指定项目时使用平台当前授权的第一个项目（不再用已解除授权的首个保存项目）。
+  - 授权恢复后无需重新绑定，下一次提交/自动提交自动恢复。
+- **UI 标识**：Findings 页对「已绑定但授权已解除」的 finding 显示 `峰巢项目：<id>（授权已解除，暂停推送）`，行内显示 **「授权已解除」**（→ `/function/vulnhub#projects`），不触发推送；批量直传时这些 finding 记为失败并提示暂停推送、绑定保留；提交 Dialog 也检测当前授权并禁用提交（提示「已解除授权，暂停推送」+ 查看项目授权链接）。任务同步项目下拉/行内标注 `（授权已解除，暂停推送）` 与说明；不会把已解除绑定的任务当成未绑定任务。项目授权列表继续保留「以下已保存的项目 ID 不在当前授权列表中，保留以避免丢失配置」行（已保存，不删除）。
+- **适配峰巢仅提交密钥（scope 查询 403）**：平台密钥已限制为仅可提交发现漏洞，`/projects/{id}/targets|assets` 返回 403「仅可用于提交发现漏洞」，导致原远程项目范围守卫 fail-closed（allowed=0，阻止发现）。现在 scope 刷新遇 403 会清除目标策略并停止重试，提示「scope API forbidden…discovery continues without remote scope」；host config `vulnhub.scopeGuard=false`，峰巢同步「提交行为」移除范围守卫开关并固定保存 `scope_guard:false`。本地任务范围/agent 约束不受影响。
+- 新增 `server/vulnhub_project_auth.go`（`vulnhubAuthorizedProjects` / `vulnhubProjectPushAuthorization` / `vulnhubProjectAuthFailureBody`）；`server/vulnhub_scope_test.go` 新增 `TestVulnhubScopeForbiddenDisablesRemoteGuard`；`vulnhub-projects-messages` 新增 `tasks.revokedSuffix/revokedHint`；`vulnhub-action-messages` 新增 `row.revoked* / projectRevokedLine / direct.revokedMessage / submit.taskProjectRevoked/ReviewAction`。
+- 验证：`go build ./...`；`go test ./server -run 'VulnhubScope|Vulnhub' -count=1` PASS；`tsc` 0；i18n 14/14；Next build 0；`screen-pages` PASS。
+
+### Findings 页漏洞可直接传给任务绑定的项目（v0.3.43-vulnhub.11，2026-12-24）
+
+- **发现页行内直传**：未提交且任务已绑定项目的 finding，操作列直接显示 **「传给项目」**（`SendIcon`，带 `传给项目：<项目名 · 编号>` tooltip）；点击即调用单条提交 API（不带 projectId，后端按任务绑定路由），成功 toast 显示平台编号并刷新提交状态/徽标；失败弹出结果 Dialog 展示错误码、message 与 `missing[]`。
+- **发现页项目显示**：已绑定项目的 finding 名称下方显示 `峰巢项目：<项目名 · PJ-编号>`；未绑定任务显示 **「去绑定项目」** 链接（→ `/function/vulnhub#projects`），不误触发提交。
+- **勾选批量直传**：所选工具栏新增 **「传给项目」**（现有「提交峰巢」Dialog 保留用于逐条/bulk-async 高级模式）；批量直传逐个调用单条提交，因此**不同任务可各自落到自己的绑定项目**；已提交的 finding 自动跳过（全已提交时提示无需重复）；结束后弹出「传给项目结果」Dialog（成功/失败、项目、平台编号、错误、缺失要素），并 toast 汇总。
+- **新增** `VulnhubDirectResultDialog`（`web/src/components/vulnhub-direct-result-dialog.tsx`）；`FindingsTable` 新增 `onVulnhubDirect / vulnhubDirectBusy / vulnhubProjectLabelFor` 可选 props；`vulnhub-action-messages.ts` 新增 22 条 zh/en keys。
+- **保留**：任务绑定强约束（v10；未绑定/跨项目 Dialog 阻断、后端 409）；提交 Dialog 仍可由工具栏「提交峰巢」使用。
+- 验证：`npx tsc --noEmit` 0；`i18n.test.cjs` 14/14；`NEXT_EXPORT=1 npx next build` 0；`screen-pages` PASS；Go 无改动。
+
 ### 删除默认项目：改为任务 ↔ 项目绑定（v0.3.43-vulnhub.10，2026-12-24）
 
 - **删除默认项目**：峰巢同步「项目与任务 → 提交行为」不再有「默认项目」；提交行为只保留自动提交初测、复测期阻断、bulk-async、范围守卫、超时。策略保存显式发送 `default_project_id: ""` 清除历史默认值；205 config 同步清零 `vulnhub.defaultProjectId`。**没有默认项目回退**。

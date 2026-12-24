@@ -72,6 +72,12 @@ func (s *Server) vulnhubSubmitFinding(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		req.ProjectID = projectID
+		allowed, authErr := s.vulnhubProjectPushAuthorization(r.Context(), projectID)
+		if authErr != nil || !allowed {
+			status, body := vulnhubProjectAuthFailureBody(projectID, authErr)
+			writeJSON(w, status, body)
+			return
+		}
 	} else if strings.TrimSpace(req.ProjectID) == "" {
 		req.ProjectID = s.vulnhubTaskProjectForFinding(r.Context(), id)
 	}
@@ -216,10 +222,13 @@ func (s *Server) vulnhubTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	projectID := strings.TrimSpace(req.ProjectID)
-	// Default project has been removed; connectivity testing targets the first
-	// authorized project when the caller does not name one explicitly.
-	if projectID == "" && len(sub.cfg.ProjectIDs) > 0 {
-		projectID = sub.cfg.ProjectIDs[0]
+	// Default project has been removed and saved projectIds may include ones
+	// whose key authorization was revoked. Connectivity testing targets the
+	// first project the platform currently authorizes.
+	if projectID == "" {
+		if projects, perr := s.vulnhubAuthorizedProjects(r.Context()); perr == nil && len(projects) > 0 {
+			projectID = strings.TrimSpace(projects[0].ID)
+		}
 	}
 	actor, err := sub.api.Status(r.Context())
 	if err != nil {

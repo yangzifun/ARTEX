@@ -139,6 +139,14 @@ interface FindingsTableProps {
   vulnhubStates?: Record<string, VulnhubSubmission>;
   /** 行内峰巢操作:已有提交记录时查看状态,否则打开提交对话框。 */
   onVulnhubAction?: (finding: Finding) => void;
+  /** Direct send-to-project: unsubmitted findings with a task-bound project submit immediately. */
+  onVulnhubDirect?: (finding: Finding) => void;
+  /** finding_id set currently sending directly; row button shows a spinner and is disabled. */
+  vulnhubDirectBusy?: Set<string>;
+  /** Display label for the project bound to the finding's task; empty when unbound. */
+  vulnhubProjectLabelFor?: (finding: Finding) => string;
+  /** bound = authorized; revoked = saved binding but key authorization revoked (push paused). */
+  vulnhubProjectStateFor?: (finding: Finding) => "bound" | "revoked" | "unbound";
 }
 
 // FindingsTable 是发现列表的表格主体,平铺视图与按任务分组视图共用同一份行渲染
@@ -167,6 +175,10 @@ export function FindingsTable({
   selectAllLabel,
   vulnhubStates = {},
   onVulnhubAction,
+  onVulnhubDirect,
+  vulnhubDirectBusy,
+  vulnhubProjectLabelFor,
+  vulnhubProjectStateFor,
 }: FindingsTableProps) {
   const { ui } = useUITranslation();
 
@@ -203,6 +215,10 @@ export function FindingsTable({
     onDelete,
     vulnhubStates,
     onVulnhubAction,
+    onVulnhubDirect,
+    vulnhubDirectBusy,
+    vulnhubProjectLabelFor,
+    vulnhubProjectStateFor,
   };
 
   return (
@@ -252,6 +268,13 @@ export function FindingsTable({
           const retest = f.finding_id ? activeRetests[f.finding_id] : undefined;
           const submission = f.finding_id ? vulnhubStates[f.finding_id] : undefined;
           const vulnhubStateText = submission ? submission.platform_code || vulnhubStateLabel(submission.state, t) : "";
+          const vulnhubProjectLabel = vulnhubProjectLabelFor ? vulnhubProjectLabelFor(f) : "";
+          const vulnhubDirecting = Boolean(f.finding_id && vulnhubDirectBusy?.has(f.finding_id));
+          const vulnhubProjectState = vulnhubProjectStateFor
+            ? vulnhubProjectStateFor(f)
+            : vulnhubProjectLabel
+              ? "bound"
+              : "unbound";
           const nameNode = f.finding_id ? (
             <Link
               href={`/function/findings/detail?id=${f.finding_id}`}
@@ -317,6 +340,27 @@ export function FindingsTable({
                       nameNode
                     )}
                     <span className="truncate text-xs text-muted-foreground">{f.summary}</span>
+                    {vulnhubProjectLabel && vulnhubProjectState !== "revoked" ? (
+                      <span
+                        className="inline-flex min-w-0 items-center gap-1 truncate text-[11px] text-muted-foreground"
+                        title={t("vulnhubAction.row.projectLine", { project: vulnhubProjectLabel })}
+                      >
+                        <FolderIcon className="size-3 shrink-0" aria-hidden="true" />
+                        <span className="truncate">
+                          {t("vulnhubAction.row.projectLine", { project: vulnhubProjectLabel })}
+                        </span>
+                      </span>
+                    ) : vulnhubProjectLabel && vulnhubProjectState === "revoked" ? (
+                      <span
+                        className="inline-flex min-w-0 items-center gap-1 truncate text-[11px] text-amber-700 dark:text-amber-400"
+                        title={t("vulnhubAction.row.revokedTitle", { project: vulnhubProjectLabel })}
+                      >
+                        <FolderIcon className="size-3 shrink-0" aria-hidden="true" />
+                        <span className="truncate">
+                          {t("vulnhubAction.row.projectRevokedLine", { project: vulnhubProjectLabel })}
+                        </span>
+                      </span>
+                    ) : null}
                     {f.remark ? (
                       <span
                         className="inline-flex min-w-0 items-center gap-1 truncate text-xs text-amber-700 dark:text-amber-400"
@@ -376,24 +420,78 @@ export function FindingsTable({
                 <TableCell className="text-xs text-muted-foreground tabular-nums">{fmtTime(f.ts, ui)}</TableCell>
                 <TableCell onClick={(e) => e.stopPropagation()}>
                   <div className="flex items-center gap-1">
-                    {onVulnhubAction && f.finding_id ? (
+                    {submission && onVulnhubAction && f.finding_id ? (
                       <Button
                         size="icon"
                         variant="ghost"
-                        className={cn(
-                          "size-7",
-                          submission
-                            ? "text-emerald-600 hover:text-emerald-700 dark:text-emerald-300"
-                            : "text-muted-foreground",
-                        )}
-                        aria-label={submission ? t("vulnhubAction.row.viewState") : t("vulnhubAction.row.submit")}
-                        title={submission ? t("vulnhubAction.row.viewState") : t("vulnhubAction.row.submit")}
+                        className="size-7 text-emerald-600 hover:text-emerald-700 dark:text-emerald-300"
+                        aria-label={t("vulnhubAction.row.viewState")}
+                        title={t("vulnhubAction.row.viewState")}
                         onClick={(event) => {
                           event.stopPropagation();
                           onVulnhubAction(f);
                         }}
                       >
-                        {submission ? <EyeIcon className="size-4" /> : <SendIcon className="size-4" />}
+                        <EyeIcon className="size-4" />
+                      </Button>
+                    ) : onVulnhubDirect && f.finding_id ? (
+                      vulnhubProjectState === "bound" ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          disabled={vulnhubDirecting}
+                          className="h-7 px-2 text-xs"
+                          aria-label={t("vulnhubAction.row.targetTitle", { project: vulnhubProjectLabel })}
+                          title={t("vulnhubAction.row.targetTitle", { project: vulnhubProjectLabel })}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            onVulnhubDirect(f);
+                          }}
+                        >
+                          {vulnhubDirecting ? (
+                            <Spinner data-icon="inline-start" />
+                          ) : (
+                            <SendIcon className="size-3.5" aria-hidden="true" />
+                          )}
+                          {vulnhubDirecting ? t("vulnhubAction.row.busy") : t("vulnhubAction.row.action")}
+                        </Button>
+                      ) : vulnhubProjectState === "revoked" ? (
+                        <Button asChild size="sm" variant="ghost" className="h-7 px-2 text-xs text-amber-700 dark:text-amber-400">
+                          <Link
+                            href="/function/vulnhub#projects"
+                            title={t("vulnhubAction.row.revokedTitle", { project: vulnhubProjectLabel })}
+                            onClick={(event) => event.stopPropagation()}
+                          >
+                            <FolderIcon className="size-3.5" aria-hidden="true" />
+                            {t("vulnhubAction.row.revoked")}
+                          </Link>
+                        </Button>
+                      ) : (
+                        <Button asChild size="sm" variant="ghost" className="h-7 px-2 text-xs">
+                          <Link
+                            href="/function/vulnhub#projects"
+                            title={t("vulnhubAction.row.bindTitle")}
+                            onClick={(event) => event.stopPropagation()}
+                          >
+                            <FolderIcon className="size-3.5" aria-hidden="true" />
+                            {t("vulnhubAction.row.bind")}
+                          </Link>
+                        </Button>
+                      )
+                    ) : onVulnhubAction && f.finding_id ? (
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        className="size-7 text-muted-foreground"
+                        aria-label={t("vulnhubAction.row.submit")}
+                        title={t("vulnhubAction.row.submit")}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          onVulnhubAction(f);
+                        }}
+                      >
+                        <SendIcon className="size-4" />
                       </Button>
                     ) : null}
                     {retest ? (

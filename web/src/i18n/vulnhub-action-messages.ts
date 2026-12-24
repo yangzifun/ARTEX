@@ -212,4 +212,65 @@ export const vulnhubActionMessages: Record<string, readonly [string, string]> = 
     "The selected findings belong to tasks bound to different projects and cannot be submitted together. Select tasks bound to the same project or submit in batches per project.",
   ],
   "vulnhubAction.submit.taskProjectBindAction": ["去绑定任务项目", "Bind task projects"],
+  "vulnhubAction.row.action": ["传给项目", "Send to project"],
+  "vulnhubAction.row.busy": ["传给项目中…", "Sending…"],
+  "vulnhubAction.row.bind": ["去绑定项目", "Bind project"],
+  "vulnhubAction.row.bindTitle": [
+    "该任务尚未绑定峰巢项目；请先到 峰巢同步 → 项目与任务 为任务绑定项目。",
+    "This task has no VulnHub project bound yet. Bind it under VulnHub Sync → Projects & tasks first.",
+  ],
+  "vulnhubAction.row.targetTitle": ["传给项目：{{project}}", "Send to project: {{project}}"],
+  "vulnhubAction.row.projectLine": ["峰巢项目：{{project}}", "VulnHub project: {{project}}"],
+  "vulnhubAction.row.projectRevokedLine": [
+    "峰巢项目：{{project}}（授权已解除，暂停推送）",
+    "VulnHub project: {{project}} (authorization revoked; push paused)",
+  ],
+  "vulnhubAction.row.revoked": ["授权已解除", "Authorization revoked"],
+  "vulnhubAction.row.revokedTitle": [
+    "峰巢已解除该密钥对项目 {{project}} 的授权，已暂停推送；任务绑定与已保存的项目链接保留，授权恢复后可继续。",
+    "The key's authorization for project {{project}} was revoked on VulnHub, so pushing is paused. The task binding and saved project link are retained and resume once authorization is restored.",
+  ],
+  "vulnhubAction.toolbar.direct": ["传给项目", "Send to project"],
+  "vulnhubAction.toolbar.directTitle": [
+    "所选漏洞直接传给各自任务绑定的项目（已提交的会跳过）",
+    "Send selected findings directly to the projects bound to their tasks (submitted findings are skipped)",
+  ],
+  "vulnhubAction.direct.title": ["传给项目结果", "Send-to-project results"],
+  "vulnhubAction.direct.description": [
+    "已向任务绑定的峰巢项目发起提交；每条结果的平台编号/错误如下。",
+    "Submissions were sent to the VulnHub projects bound to the tasks. Platform codes/errors are listed below.",
+  ],
+  "vulnhubAction.direct.summary": ["成功 {{ok}} 条，失败 {{failed}} 条", "{{ok}} succeeded, {{failed}} failed"],
+  "vulnhubAction.direct.success": ["已提交", "Submitted"],
+  "vulnhubAction.direct.failed": ["提交失败", "Failed"],
+  "vulnhubAction.direct.project": ["项目：{{project}}", "Project: {{project}}"],
+  "vulnhubAction.direct.code": ["平台编号：{{code}}", "Platform code: {{code}}"],
+  "vulnhubAction.direct.missing": ["缺少提交要素：", "Missing submission elements:"],
+  "vulnhubAction.direct.none": ["没有可提交的漏洞", "No findings to submit"],
+  "vulnhubAction.direct.allSubmitted": [
+    "所选漏洞均已提交过，无需重复提交。",
+    "All selected findings have already been submitted; nothing to resend.",
+  ],
+  "vulnhubAction.direct.successToast": [
+    "已传给项目：{{name}}（{{code}}）",
+    "Sent to project: {{name}} ({{code}})",
+  ],
+  "vulnhubAction.direct.partialToast": [
+    "传给项目完成：成功 {{ok}} 条，失败 {{failed}} 条",
+    "Send-to-project finished: {{ok}} succeeded, {{failed}} failed",
+  ],
+  "vulnhubAction.direct.unboundMessage": [
+    "任务未绑定同步项目，无法提交。请先到「峰巢同步 → 项目与任务」绑定项目。",
+    "The task has no sync project binding, so it cannot be submitted. Bind the task under VulnHub Sync → Projects & tasks first.",
+  ],
+  "vulnhubAction.direct.noIdMessage": ["该漏洞缺少 finding ID，无法提交。", "This finding has no finding ID and cannot be submitted."],
+  "vulnhubAction.direct.revokedMessage": [
+    "峰巢已解除该项目的密钥授权，已暂停推送；任务绑定与已保存的项目链接保留，授权恢复后可继续。",
+    "The key's authorization for this project was revoked on VulnHub, so pushing is paused. The task binding and saved project link are retained and resume once authorization is restored.",
+  ],
+  "vulnhubAction.submit.taskProjectRevoked": [
+    "峰巢已解除该项目的密钥授权，已暂停推送；任务绑定保留，授权恢复后可继续。",
+    "The key's authorization for this project was revoked on VulnHub, so pushing is paused. The task binding is retained and resumes once authorization is restored.",
+  ],
+  "vulnhubAction.submit.taskProjectReviewAction": ["查看项目授权", "Review project authorization"],
 };

@@ -93,8 +93,8 @@ export const vulnhubProjectsMessages: Record<string, readonly [string, string]> 
 
   "vulnhubProjectsPanel.policy.title": ["提交行为", "Submission behavior"],
   "vulnhubProjectsPanel.policy.description": [
-    "控制自动提交开关、复测拦截、批量异步、范围守卫与请求超时。",
-    "Control auto-submit switches, retest blocking, async bulk submission, scope guard and request timeout.",
+    "控制自动提交开关、复测拦截、批量异步与请求超时。",
+    "Control auto-submit switches, retest blocking, async bulk submission and request timeout.",
   ],
   "vulnhubProjectsPanel.autoSubmit.label": ["自动提交初测发现", "Automatically submit initial findings"],
   "vulnhubProjectsPanel.autoSubmit.help": [
@@ -144,15 +144,15 @@ export const vulnhubProjectsMessages: Record<string, readonly [string, string]> 
     "Project authorization and submission behavior saved",
   ],
   "vulnhubProjectsPanel.savedRestartRequired": [
-    "已保存，项目授权或范围守卫修改需重启 ARTEX 后生效",
-    "Saved. Restart ARTEX for the project authorization or scope guard changes to take effect.",
+    "已保存，项目授权修改需重启 ARTEX 后生效",
+    "Saved. Restart ARTEX for the project authorization changes to take effect.",
   ],
   "vulnhubProjectsPanel.savedNoRestart": ["设置已保存，无需重启", "Settings saved; no restart needed"],
   "vulnhubProjectsPanel.saveFailed": ["保存失败：{{message}}", "Could not save: {{message}}"],
   "vulnhubProjectsPanel.restartRequiredTitle": ["需要重启 ARTEX", "ARTEX restart required"],
   "vulnhubProjectsPanel.restartRequiredBody": [
-    "项目授权或项目范围守卫的修改需重启 ARTEX 后生效。点击「重启 ARTEX」将保存当前设置并立即重启服务。",
-    "Project authorization or scope guard changes take effect after ARTEX restarts. Select “Restart ARTEX” to save the current settings and restart the service immediately.",
+    "项目授权修改需重启 ARTEX 后生效。点击「重启 ARTEX」将保存当前设置并立即重启服务。",
+    "Project authorization changes take effect after ARTEX restarts. Select “Restart ARTEX” to save the current settings and restart the service immediately.",
   ],
   "vulnhubProjectsPanel.restartNow": ["重启 ARTEX", "Restart ARTEX"],
   "vulnhubProjectsPanel.restartingTitle": ["正在重启 ARTEX", "Restarting ARTEX"],
@@ -213,6 +213,11 @@ export const vulnhubProjectsMessages: Record<string, readonly [string, string]> 
     "Tasks without a bound project cannot be submitted to VulnHub.",
   ],
   "vulnhubProjectsPanel.tasks.pickProjectHint": ["请为该任务选择一个项目", "Choose a project for this task"],
+  "vulnhubProjectsPanel.tasks.revokedSuffix": ["（授权已解除，暂停推送）", " (authorization revoked; push paused)"],
+  "vulnhubProjectsPanel.tasks.revokedHint": [
+    "峰巢已解除该项目的密钥授权，暂停推送；任务绑定保留，授权恢复后可继续。",
+    "The key's authorization for this project was revoked on VulnHub, so pushing is paused. The task binding is retained and resumes once authorization is restored.",
+  ],
   "vulnhubProjectsPanel.tasks.noAuthorized": [
     "当前没有已授权的项目；请先在上方选择并保存项目授权，再为任务选择项目。",
     "No projects are authorized yet. Select and save project authorization above before choosing a project for a task.",
