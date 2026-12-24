@@ -549,11 +549,11 @@ export function VulnHubCard() {
     if (testing || busy) return;
     setTesting(true);
     setTestOutcome(null);
-    // The backend reads the saved config; prefer the saved default project, then the first selected.
-    const savedProjectIds = settings?.project_ids ?? [];
-    const targetProject = settings?.default_project_id || savedProjectIds[0] || undefined;
     try {
-      const outcome = await api.testVulnhub(targetProject);
+      // Default project was removed and saved projectIds may contain revoked
+      // entries, so never send savedProjectIds[0]. Let the backend test the
+      // first project the platform currently authorizes for this key.
+      const outcome = await api.testVulnhub();
       setTestOutcome({ ok: true, at: Date.now(), actor: outcome.actor, project: outcome.project });
       toast.success(liveT("settings.vulnhub.status.testSuccess"));
     } catch (e) {
