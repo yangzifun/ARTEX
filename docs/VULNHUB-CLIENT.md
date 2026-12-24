@@ -469,3 +469,10 @@ ARTEX 控制台 **系统配置** 左侧目录新增独立子页面 **峰巢对�
 - 重启会中断正在运行的任务；页面有按钮说明。未知项目阶段/status 原样显示；halt message/summary/config path 原样显示。
 - `api_key` 输入永远不会回显已存 key（仅 hint）；无单独"清除密钥"按钮（可通过峰巢吊销 + 换 key/手动编辑 config）。
 - Windows 上 Go 的 0600 权限位不可表达（Unix 强制 0600）；环境变量覆盖时保存文件仍可能被 env 覆盖，页面显示 `env_overrides` 警告。
+
+### 15.4 域名地址与中台实例标签（v0.3.43-vulnhub.5）
+
+- **峰巢使用域名对接 `https://vuln.sunglowsec.com/`**：`config.json` 的 `vulnhub.baseUrl` 存域名地址（可带末尾 `/`）；`config.LoadVulnhub`/`vulnhub.New` 仍统一归一化为 `https://vuln.sunglowsec.com/api/v1`。设置页的「峰巢地址」输入框通过 `baseUrlForDisplay` 剥离 effective URL 末尾 `/api/v1` 并保留末尾 `/`，显示 `https://vuln.sunglowsec.com/`；保存时提交域名地址。`restart_required` 对 URL 归一化比较，避免仅路径写法不同导致误报重启。
+- **实例标签（中台 clientKey）**：设置页字段改名「实例标签（中台 clientKey）」，**只读**；值来自峰巢中台 API 管理里该 ARTEX 实例的 `clientKey`（`10.14.0.205` = `artex-85972e38`），不是自由输入的 IP/主机名；写入提交 `externalId` 的实例段（`artex:<instanceId>:finding:<id>`）。不再在设置页编辑 `instance_id`；更换实例身份请在峰巢中台处理并同步 `config.json`。
+- 部署后 205 配置：`baseUrl=https://vuln.sunglowsec.com/`、`instanceId=artex-85972e38`、`projectIds` 仍为 18 个已授权项目、default `cmxfi4q4100rdmnb8ohl75snk`、scopeGuard=true。
+- **范围刷新节流**：`LoadProjectScope` 每次刷新会按 18 个项目拉 targets/assets（约 50 请求）；默认每 5 分钟刷新在 2026-12-24 触发 CDN/WAF（SafeLine 468 人机验证）对 10.14.0.x 出口的限流。部署在 205 增加 systemd drop-in `10-vulnhub-cooldown.conf`：`ARTEX_VULNHUB_SCOPE_REFRESH_SECONDS=3600`、`ARTEX_VULNHUB_HEARTBEAT_SECONDS=120`，降低对中台的周期请求；范围策略仍在启动时立即加载一次。若换 IP/白名单后仍被 468 挑战，请在中台 WAF/雷池放行 ARTEX 出口 IP；客户端对 468 已按错误重试（不误判为密钥吊销）。
