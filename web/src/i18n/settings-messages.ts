@@ -1040,8 +1040,8 @@ export const settingsMessages = {
   "settings.vulnhub.connection.baseUrl": ["峰巢地址", "VulnHub URL"],
   "settings.vulnhub.connection.baseUrlPlaceholder": ["https://vuln.example.com", "https://vuln.example.com"],
   "settings.vulnhub.connection.baseUrlHelp": [
-    "峰巢平台地址（http/https）。末尾的 /api/v1 可省略，保存后会自动补全。",
-    "Base URL of the VulnHub platform (http/https). The trailing /api/v1 may be omitted; it is added automatically on save.",
+    "峰巢域名地址（http/https），例如 https://vuln.sunglowsec.com/；末尾的 /api/v1 无需填写，连接层会自动补全。",
+    "VulnHub domain URL (http/https), e.g. https://vuln.sunglowsec.com/. The trailing /api/v1 may be omitted; the client appends it automatically.",
   ],
   "settings.vulnhub.connection.apiKey": ["服务密钥（API Key）", "Service key (API Key)"],
   "settings.vulnhub.connection.apiKeyPlaceholder": [

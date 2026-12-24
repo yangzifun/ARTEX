@@ -93,12 +93,25 @@ const EMPTY_FORM: VulnhubFormState = {
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+/**
+ * The settings API returns the effective base URL (always ending in /api/v1),
+ * while the editable field should show the domain-level URL the operator
+ * entered (e.g. https://vuln.sunglowsec.com/). The connection layer appends
+ * /api/v1 automatically, so strip it for display and keep a trailing slash.
+ */
+function baseUrlForDisplay(effective: string): string {
+  const trimmed = (effective ?? "").trim();
+  const withoutAPISuffix = trimmed.replace(/\/api\/v1\/?$/i, "");
+  if (withoutAPISuffix === trimmed) return trimmed;
+  return `${withoutAPISuffix}/`;
+}
+
 function formFromSettings(settings: VulnhubSettings): VulnhubFormState {
   const projectIds = Array.isArray(settings.project_ids) ? settings.project_ids.filter(Boolean) : [];
   const defaultProjectId =
     settings.default_project_id && projectIds.includes(settings.default_project_id) ? settings.default_project_id : "";
   return {
-    baseUrl: settings.base_url ?? "",
+    baseUrl: baseUrlForDisplay(settings.base_url ?? ""),
     // The key is write-only: never hydrate it back into the field.
     apiKey: "",
     instanceId: settings.instance_id ?? "",
