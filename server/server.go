@@ -339,6 +339,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.wireVulnhubPrompt()      // 峰巢独立客户端口径（未配置 vulnHub 时 no-op）
 	s.startVulnhubHeartbeat()  // M5: ARTEX 中心心跳（未配置 vulnhub 时 no-op，非阻塞）
 	s.startVulnhubScope(s.ctx) // M4: 项目范围硬守卫（未配置/关闭时 no-op；fail-closed）
+	s.startVulnhubFailedRetry(s.ctx) // 失败提交自动重试（瞬时错误；有上限、遵守授权/绑定/熔断）
 	return s
 }
 

@@ -186,4 +186,8 @@ export const vulnhubProjectsMessages: Record<string, readonly [string, string]> 
   ],
   "vulnhubProjectsPanel.edit.back": ["返回同步规则", "Back to Sync rules"],
   "vulnhubProjectsPanel.edit.notFound": ["项目不存在或已不在当前列表中。", "The project no longer exists or is not in the current list."],
+  "vulnhubProjectsPanel.rules.autoRetryHint": [
+    "提交失败会自动重试：仅瞬时错误（超时、限流、5xx、网络/解析错误）；单次最多 3 次尝试，后台每次最多重试至总计 6 次；验证/门禁/授权类错误不会重试。",
+    "Failed submissions are retried automatically for transient errors only (timeout, rate limit, 5xx, network/parse errors): up to 3 attempts per call and up to 6 total attempts with background retries. Validation, gate and authorization errors are not retried.",
+  ],
 };

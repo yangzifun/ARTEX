@@ -611,3 +611,31 @@ ARTEX 控制台 **系统配置** 左侧目录新增独立子页面 **峰巢对�
 - **i18n**：`vulnhub-projects-messages.ts` 新增 `rules.edit / rules.on / rules.off / rules.autoSummary / rules.bulkSummary / rules.timeoutSummary / edit.title / edit.description / edit.back / edit.notFound`（zh/en）。
 - **不变**：同步规则页仍不显示项目授权列表；每项目行为默认自动开/批量开/超时30s；删除复测期禁止新发现；设置页仅连接与密钥；后端 project-sync API 不变。
 - **验证**：`tsc` 0；i18n 14/14；Next build 0；`screen-pages` PASS；Go 无改动；实机见部署记录 §17。
+
+### 15.16 提交失败自动重试（v0.3.43-vulnhub.16）
+
+- **即时重试**：新增 `server/vulnhub_submit_retry.go`。单条手动提交（`vulnhubSubmitFinding`）与 autoSubmit（`kickVulnhubAuto`）经 `runVulnhubSubmitWithRetry` 执行：瞬时错误自动重试，单次最多 **3 次尝试**（初始 + 2 次重试），退避 **2s / 5s**；每次重试仍复用同一 externalId，平台侧幂等。
+- **可重试分类**（`vulnhubSubmitRetryable`）：HTTP 408/429/5xx（`APIError.Retryable`）、网络/超时/EOF/连接重置、WAF 挑战页 HTML 引发的 JSON decode 失败（非 APIError 的上游错误）、code 为 `VULNHUB_UPSTREAM_ERROR`/`RATE_LIMITED`/`REQUEST_TIMEOUT` 等。
+  - 不重试：`LOCAL_GATE_FAILED`、平台 400/missing、`ARTEX_PROJECT_DENIED`、`ARTEX_KEY_REVOKED`（halted）、`EXTERNAL_ID_CONFLICT`、`TICKET_CALLBACK_REQUIRED`、`PROJECT_TSF_LOCKED`、`RETEST_NEW_VULN_FORBIDDEN`、`FINDING_NOT_SUBMITTABLE`、`VULNHUB_HALTED`、`STORE_ERROR`/`BUILD_VIEW_FAILED`、context canceled。
+  - 每次重试写 `auto_retry_scheduled` 事件（`retry`、`delay_ms`、`error`）；`Attempts` 每次 `Submit` 自增，状态 Dialog 可查看。
+- **后台巡扫**：`startVulnhubFailedRetry`（`server.New` 中启动）：每 **60s**（env `ARTEX_VULNHUB_RETRY_INTERVAL_SECONDS`，最小 5s）扫描 `ListVulnhubSubmissions` 最多 200 条中 `state=failed` 的记录：
+  - 仅当 `vulnhubFailedSubmissionRetryable`：LastErrorCode 为 `VULNHUB_UPSTREAM_ERROR`/`RATE_LIMITED`/`REQUEST_TIMEOUT`，或 Receipt.error.status 为 408/429/5xx 或对应 code，或 LastError 含 timeout/deadline/connection reset/eof/invalid character '<'/HTTP 5xx/429/too many requests/upstream；blocked/halted/conflict/权限/门禁不重试。
+  - 需要任务绑定项目、当前平台仍授权该项目、无 halt；用 `vulnhubProjectSyncRuleFor` 的 timeout 创建 submitter，`runVulnhubSubmitWithRetry` 重试。总尝试上限 **6 次**（即时 3 次 + 后台最多 3 次）；成功后状态 submitted；软连接/绑定不删除；授权解除时跳过，恢复后可继续。
+  - `handlePrePushError` 现在也为 APIError 写 Receipt（`{"error":{"status","code","message"}}`），供后台判断。
+- **UI**：编辑同步动作页面新增自动重试说明（`vulnhubProjectsPanel.rules.autoRetryHint`）；提交状态 Dialog 继续显示 attempts + events（`auto_retry_scheduled`）。
+- **测试**：`server/vulnhub_submit_retry_test.go`：`TestVulnhubSubmitRetryable`（5xx/429/网络/HTML→true；门禁/403/halted/context→false）、`TestVulnhubSubmitRetryLoop`（两次失败后成功=3 calls；非重试=1 call；耗尽=3 calls）、`TestVulnhubFailedSubmissionRetryable`（failed+5xx/429/generic→true；403/门禁/阶段/blocked/halted/submitted→false）。
+
+### 15.17 自动重试补强：WAF HTML 403 + 后台轮次/预算（v0.3.43-vulnhub.17）
+
+- **实测样本（v16 运行期间）**：`submissions total=11 / submitted=5 / blocked=3 / failed=3`；finding 669（`VULNHUB_UPSTREAM_ERROR`，`stream error: stream ID .. INTERNAL_ERROR`）被后台巡扫自动重试 3 次（attempts 1→4，仍失败）；finding 663/666 为 `upload_evidence_failed` **HTTP 403 + `<!DOCTYPE html>` SafeLine 挑战页**，`last_error_code` 为空、`attempts=0`（上传阶段失败发生在 Attempts 自增前）。
+- **WAF HTML 403 识别**：`vulnhubErrorLooksLikeHTMLChallenge`（`<!doctype html` / `<html` / `invalid character '<'` / SafeLine / access too fast）→ `vulnhubSubmitRetryableCause` 返回 true；`vulnhubFailedSubmissionRetryable` 不再因 code 为空直接 false，而是先检查 LastError/Receipt 的 HTML 挑战文本，再走 code/receipt/文本判定。真实 `ARTEX_PROJECT_DENIED` 403 仍 false。
+- **后台轮次/预算**：新增 `vulnhubFailedRetryRounds sync.Map`（每进程每条 submission 最多 1 轮后台重试；成功删除）；`runVulnhubSubmitWithRetryLimit` 支持按剩余预算控制次数（`Attempts>0` 时最多到总 6 次；`Attempts=0` 时后台最多 3 次）；即时路径仍默认 3 次。防止上传阶段失败（Attempts 不增）无限重试。
+- **测试**：新增 WAF HTML 403（错误分类）、空 code/HTML 文本、HTML receipt 可重试、真实 403 不可重试；新增 limit=2 预算测试。`go test ./server -run 'VulnhubSubmitRetry|VulnhubFailedSubmissionRetryable' -count=1` PASS。
+
+### 15.18 自动重试补强 2：WAF HTML 403 不误判 + WAF 多轮后台重试（v0.3.43-vulnhub.18）
+
+- **根因**：`vulnhub.IsProjectDenied(err)` 对任意 403 返回 true，导致 `upload_evidence` 的 SafeLine HTML 403 被 `handlePrePushError` 标为 `ARTEX_PROJECT_DENIED`；`vulnhubSubmitRetryable` 将其视为永久权限错误，不重试（实测 v17 后台只试 1 次、约 1s 即结束）。
+- **修复**：`handlePrePushError` / `handlePushError` 在 403 分支判断前用 `vulnhubErrorLooksLikeHTMLChallenge(err)`：挑战页 → `LastErrorCode=VULNHUB_UPSTREAM_ERROR`（Receipt 仍存 status/code/HTML），返回 502，不记为项目拒绝；真实 `ARTEX_PROJECT_DENIED`（JSON/非 HTML）仍 403 永久失败。`vulnhubSubmitRetryable` 也在非重试 code 白名单之前检查 `se.Err` 的 HTML 特征，兼容历史误标数据。
+- **后台轮次**：`vulnhubFailedRetryRounds` 普通可重试失败每 submission 每进程 1 轮；WAF/HTML 挑战允许最多 **3 轮**（每 60s 一轮）；仍受剩余总预算（Attempts>0 → 总 6 次；Attempts=0 → 每轮 3 次）和任务绑定/当前授权/halt 约束；成功清理轮次。
+- **实测（v17）**：18:36:27/29 后台自动重试 finding 666/663，但由于误标 `ARTEX_PROJECT_DENIED` 仅 1 次且立即结束；finding 669 attempts 已到 7（v16 一轮 3 次 + 之前 4 次），超总预算，不再自动重试（可手动重新提交）。
+- **测试**：新增“被误标为 ARTEX_PROJECT_DENIED 的 HTML 403 仍可重试”用例；`go test ./server -run 'VulnhubSubmitRetry|VulnhubFailedSubmissionRetryable' -count=1` PASS；`go build ./...`；`tsc` 0；i18n 14/14；Next build 0。

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -91,7 +92,10 @@ func (s *Server) vulnhubSubmitFinding(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	out, err := sub.Submit(r.Context(), id, strings.TrimSpace(req.ProjectID), req.Force)
+	projectID := strings.TrimSpace(req.ProjectID)
+	out, err := s.runVulnhubSubmitWithRetry(r.Context(), id, func(ctx context.Context) (*vulnhubOutcome, error) {
+		return sub.Submit(ctx, id, projectID, req.Force)
+	})
 	if err != nil {
 		var se *vulnhubSubmitError
 		if errors.As(err, &se) {

@@ -81,7 +81,9 @@ func (s *Server) kickVulnhubAuto(findingID int64, trigger string) {
 			log.Printf("[vulnhub] auto submit finding #%d (%s): %v", findingID, trigger, err)
 			return
 		}
-		out, err := sub.Submit(ctx, findingID, projectID, false)
+		out, err := s.runVulnhubSubmitWithRetry(ctx, findingID, func(c context.Context) (*vulnhubOutcome, error) {
+			return sub.Submit(c, findingID, projectID, false)
+		})
 		if err != nil {
 			var se *vulnhubSubmitError
 			if errors.As(err, &se) {

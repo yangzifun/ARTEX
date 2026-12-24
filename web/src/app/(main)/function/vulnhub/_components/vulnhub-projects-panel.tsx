@@ -970,6 +970,9 @@ export function VulnhubProjectsPanel({
               <p className="text-muted-foreground text-xs leading-relaxed">
                 {t("vulnhubProjectsPanel.rules.defaultsHint")}
               </p>
+              <p className="rounded-md border bg-muted/20 px-3 py-2 text-muted-foreground text-xs leading-relaxed">
+                {t("vulnhubProjectsPanel.rules.autoRetryHint")}
+              </p>
             </>
           )}
         </CardContent>

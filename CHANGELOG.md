@@ -57,6 +57,32 @@
   - **修复**：`client/vulnhub.Status` 改用 `POST /artex/heartbeat` 并映射为 ARTEX actor（平台 `/auth/me` 仅 JWT，服务密钥恒 401，之前「测试连接」会 502）；`restart_required` 对 base_url 做归一化比较（保存未改动的设置不再误报需重启）。
 - **测试/构建**：`client/vulnhub` 全绿（含 ListProjects 6 项）；`server -run 'Vulnhub|SelfUpdateDisabled|...'` 全绿（含 settings 16 项：round-trip/掩码/未知键保留/0600/验证/重启语义/项目分页）；`i18n.test.cjs` 14/14；`npx tsc --noEmit` 0；`NEXT_EXPORT=1 npx next build` 0（36 静态页）；`go build ./...`、`go vet` 0。注：`npm run test:i18n` 仍有一个干净基线可复现的既有 `screen-pages` intelligence 用例失败（与本次无关）。
 
+### 自动重试补强 2：WAF HTML 403 不再误判为项目拒绝；WAF 失败多轮后台重试（v0.3.43-vulnhub.18，2026-12-24）
+
+- **根因修复**：`IsProjectDenied` 把任意 403 都标为 `ARTEX_PROJECT_DENIED`，导致 SafeLine HTML 403 挑战页被当作永久权限错误（`vulnhubSubmitRetryable` 不重试；UI 误报项目拒绝）。现在 `handlePrePushError` / `handlePushError` 在 403 分支前用 `vulnhubErrorLooksLikeHTMLChallenge` 识别 HTML 挑战页：`LastErrorCode` 记 `VULNHUB_UPSTREAM_ERROR`、Receipt 保留 status 403 + HTML、返回 502；瞬时重试与后台可重试判定均生效。
+- `vulnhubSubmitRetryable` 在非重试 code 白名单**之前**检查底层 `se.Err` 是否 HTML 挑战，兼容历史被误标的 `ARTEX_PROJECT_DENIED` + HTML 错误。
+- **WAF 后台多轮**：`vulnhubFailedRetryRounds` 对普通可重试失败每 submission 每进程 1 轮；WAF/HTML 挑战允许 **3 轮**（每分钟一轮），其余错误仍 1 轮；仍受总预算（Attempts>0 最多 6 次；Attempts=0 时每轮 3 次）与授权/绑定/halt 约束。
+- 实测：v17 后台已对 663/666（WAF HTML 403，attempts=0）自动重试，但当时因 `ARTEX_PROJECT_DENIED` 误标仅 1 次（约 1s），未等待 WAF 恢复；v18 后将识别为可重试并最多 3 轮；finding 669 attempts=7 已超总上限，不再自动重试（保留失败记录，可手动重新提交）。
+- 测试：新增“HTML 403 被误标 ARTEX_PROJECT_DENIED 仍可重试”用例；`go test ./server -run 'VulnhubSubmitRetry|VulnhubFailedSubmissionRetryable' -count=1` PASS；`go build ./...`；`tsc` 0；i18n 14/14；Next build 0。
+
+### 自动重试补强：识别 WAF HTML 403、后台轮次/预算上限（v0.3.43-vulnhub.17，2026-12-24）
+
+- **WAF 挑战页 403 可重试**：实测失败样本中出现 `upload_evidence_failed` 403 + `<!DOCTYPE html>` 安全挑战页（`last_error_code` 为空、`attempts=0`）。`vulnhubErrorLooksLikeHTMLChallenge` 现在识别 `<!doctype html>` / `<html` / `invalid character '<'` / SafeLine / access too fast，并将这类 403 视为瞬时错误重试；真实 `ARTEX_PROJECT_DENIED` 403 仍不重试。
+- **后台轮次/总预算**：失败记录可能在上传证据阶段失败（`Attempts` 尚未自增），仅靠 Attempts 会无限重试。新增 `vulnhubFailedRetryRounds`（每进程每条 submission 最多 1 轮后台重试）、`runVulnhubSubmitWithRetryLimit`（后台按剩余预算决定尝试次数：`Attempts>0` 时最多到总 6 次；Attempts=0 时后台最多 3 次）；即时仍默认 3 次。成功清理轮次标记。
+- 实测（v16 部署期间用户数据）：`submissions total=11 / submitted=5 / blocked=3 / failed=3`；后台巡扫已对 finding 669（`VULNHUB_UPSTREAM_ERROR`，HTTP/2 stream error）自动重试 3 次（attempts 1→4，仍失败）；finding 663/666 为 WAF HTML 403 空 code 失败，v17 将纳入自动重试。新增对应单测（WAF HTML 403/空 code/receipt 可重试；limit=2 预算测试）。
+- 验证：`go build ./...`；`go test ./server -run 'VulnhubSubmitRetry|VulnhubFailedSubmissionRetryable' -count=1` PASS；`tsc` 0；i18n 14/14；Next build 0。
+
+### 提交失败自动重试（v0.3.43-vulnhub.16，2026-12-24）
+
+- **即时自动重试**：单条提交（手动）与 autoSubmit 均对**瞬时错误**自动重试，单次最多 **3 次尝试**（初始 + 2 次重试），退避 2s / 5s；重试仍复用同一 externalId（幂等，不重复创建漏洞）。新增 `server/vulnhub_submit_retry.go`。
+  - 可重试：HTTP 408/429/5xx、网络/超时/EOF/连接重置、WAF 挑战 HTML 导致 JSON decode 失败、无状态码的上游错误。
+  - 不重试：本地门禁 422、平台要素缺失 4xx、授权/项目拒绝/密钥吊销（含 halted）、冲突、工单回调、项目阶段锁定、复测禁止新发现、本地构建/存储错误、context 取消。
+- **后台失败重试巡扫**：每 60s（`ARTEX_VULNHUB_RETRY_INTERVAL_SECONDS` 可调，最小 5s）扫描 `vulnhub_submissions` 中 state=failed 且上次错误可重试的提交：仅当任务已绑定项目且当前平台仍授权该项目时，按该项目的超时规则重试；总尝试次数上限 **6 次**（即时 3 次 + 后台最多 3 次）；遇到 halt 跳过；软连接/绑定不删；成功/永久错误后自动停止。`handlePrePushError` 现在也保存 receipt（status/code），便于后台判断 5xx/403。
+  - 重试会写审计事件 `auto_retry_scheduled`（含 retry 序号、delay_ms、error）；失败重试仍计入 `Attempts`，状态 Dialog 可见。
+  - 可重试失败限定：`VULNHUB_UPSTREAM_ERROR` / `RATE_LIMITED` / `REQUEST_TIMEOUT`、receipt 中 status 408/429/5xx、或错误文本含 timeout/deadline/connection reset/eof/invalid character '<'/HTTP 5xx/429/too many requests/upstream；blocked/halted/conflict/权限/门禁永不后台重试。
+- **UI**：编辑同步动作页面增加自动重试说明（仅瞬时错误；最多 3 次尝试 + 后台至总计 6 次）；原提交状态 Dialog 的 attempts/events 可观察重试。
+- 测试：新增 `server/vulnhub_submit_retry_test.go`（3 类：错误可重试分类、重试循环成功/非重试立即停止/耗尽 3 次、持久 failed 记录后台可重试分类）。`go build ./...`、`go test ./server -run 'VulnhubSubmitRetry|VulnhubFailedSubmissionRetryable|Vulnhub|ProjectSync' -count=1` PASS；`tsc` 0；i18n 14/14；Next build 0；`screen-pages` PASS。
+
 ### 「同步规则」增加同步动作编辑页面（v0.3.43-vulnhub.15，2026-12-24）
 
 - **主页面只显示项目卡片**：同步规则页项目卡片移除内联的自动提交/批量提交/超时/保存表单，改为紧凑摘要（自动提交 开/关、批量提交 开/关、超时 N 秒）+ **「编辑」** 按钮；任务—项目连线、点击/拖拽连接保持不变。

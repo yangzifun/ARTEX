@@ -363,9 +363,16 @@ func (v *vulnhubSubmitter) newSubmission(existing *db.VulnhubSubmission, view *v
 func (v *vulnhubSubmitter) handlePrePushError(ctx context.Context, base *db.VulnhubSubmission, err error, stage string) error {
 	var ae *vulnhub.APIError
 	if errors.As(err, &ae) {
+		challenge := vulnhubErrorLooksLikeHTMLChallenge(err)
 		base.State = db.VulnhubStateFailed
 		base.LastErrorCode = ae.Code
+		if challenge {
+			base.LastErrorCode = "VULNHUB_UPSTREAM_ERROR"
+		}
 		base.LastError = ae.Message
+		base.Receipt = jsonRaw(map[string]any{
+			"error": map[string]any{"status": ae.Status, "code": ae.Code, "message": ae.Message},
+		})
 		saved, _ := v.store.UpsertVulnhubSubmission(ctx, base)
 		_ = v.store.AppendVulnhubEvent(ctx, saved.ID, base.FindingID, stage+"_failed", map[string]any{
 			"status": ae.Status, "code": ae.Code, "message": ae.Message,
@@ -376,6 +383,9 @@ func (v *vulnhubSubmitter) handlePrePushError(ctx context.Context, base *db.Vuln
 			_, _ = v.store.UpsertVulnhubSubmission(ctx, base)
 			_ = v.store.AppendVulnhubEvent(ctx, saved.ID, base.FindingID, "halted", map[string]any{"code": ae.Code})
 			return &vulnhubSubmitError{Status: http.StatusBadGateway, Code: nonEmpty(ae.Code, "ARTEX_KEY_REVOKED"), Message: "VulnHub 密钥无效或已吊销，自动提交已熔断", Halted: true, Err: err}
+		}
+		if challenge {
+			return &vulnhubSubmitError{Status: http.StatusBadGateway, Code: "VULNHUB_UPSTREAM_ERROR", Message: "VulnHub WAF challenge page (HTML): " + ae.Message, Err: err}
 		}
 		code := nonEmpty(ae.Code, "VULNHUB_UPSTREAM_ERROR")
 		if vulnhub.IsProjectDenied(err) {
@@ -397,7 +407,11 @@ func (v *vulnhubSubmitter) handlePrePushError(ctx context.Context, base *db.Vuln
 func (v *vulnhubSubmitter) handlePushError(ctx context.Context, sub *db.VulnhubSubmission, err error, findingID int64) error {
 	var ae *vulnhub.APIError
 	if errors.As(err, &ae) {
+		challenge := vulnhubErrorLooksLikeHTMLChallenge(err)
 		sub.LastErrorCode = ae.Code
+		if challenge {
+			sub.LastErrorCode = "VULNHUB_UPSTREAM_ERROR"
+		}
 		sub.LastError = ae.Message
 		sub.Receipt = jsonRaw(map[string]any{
 			"error": map[string]any{"status": ae.Status, "code": ae.Code, "message": ae.Message, "missing": ae.Missing, "ticketId": ae.TicketID, "callbackUrl": ae.CallbackURL},
@@ -409,6 +423,12 @@ func (v *vulnhubSubmitter) handlePushError(ctx context.Context, sub *db.VulnhubS
 			saved, _ := v.store.UpsertVulnhubSubmission(ctx, sub)
 			_ = v.store.AppendVulnhubEvent(ctx, saved.ID, findingID, "halted", map[string]any{"code": code, "message": ae.Message})
 			return &vulnhubSubmitError{Status: http.StatusBadGateway, Code: code, Message: "VulnHub 密钥无效或已吊销，自动提交已熔断", Halted: true, Submission: saved, Err: err}
+		}
+		if challenge {
+			sub.State = db.VulnhubStateFailed
+			saved, _ := v.store.UpsertVulnhubSubmission(ctx, sub)
+			_ = v.store.AppendVulnhubEvent(ctx, saved.ID, findingID, "push_failed", map[string]any{"status": ae.Status, "code": "VULNHUB_UPSTREAM_ERROR", "challenge": true})
+			return &vulnhubSubmitError{Status: http.StatusBadGateway, Code: "VULNHUB_UPSTREAM_ERROR", Message: "VulnHub WAF challenge page (HTML): " + ae.Message, Submission: saved, Err: err}
 		}
 		if vulnhub.IsTicketCallbackRequired(err) {
 			sub.State = db.VulnhubStateFailed
