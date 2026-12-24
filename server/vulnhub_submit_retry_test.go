@@ -28,6 +28,12 @@ func TestVulnhubSubmitRetryable(t *testing.T) {
 	if !vulnhubSubmitRetryable(&vulnhub.APIError{Status: http.StatusTooManyRequests, Retryable: true}) {
 		t.Fatal("429 must be retryable")
 	}
+	if !vulnhubSubmitRetryable(&vulnhubSubmitError{
+		Status: http.StatusBadGateway, Code: "VULNHUB_UPSTREAM_ERROR",
+		Err: &vulnhub.APIError{Status: http.StatusForbidden, Message: "<!DOCTYPE html><html>challenge</html>"},
+	}) {
+		t.Fatal("WAF HTML 403 challenge must be retryable")
+	}
 	if vulnhubSubmitRetryable(&vulnhubSubmitError{Status: 422, Code: "LOCAL_GATE_FAILED"}) {
 		t.Fatal("local gate failure must not be retried")
 	}
@@ -85,6 +91,15 @@ func TestVulnhubSubmitRetryLoop(t *testing.T) {
 	if err == nil || calls != vulnhubSubmitRetryAttempts {
 		t.Fatalf("exhausted retry: err=%v calls=%d, want %d attempts", err, calls, vulnhubSubmitRetryAttempts)
 	}
+
+	calls = 0
+	_, err = s.runVulnhubSubmitWithRetryLimit(context.Background(), 4, 2, func(context.Context) (*vulnhubOutcome, error) {
+		calls++
+		return nil, retryableErr
+	})
+	if err == nil || calls != 2 {
+		t.Fatalf("limited retry budget: err=%v calls=%d, want 2 attempts", err, calls)
+	}
 }
 
 func TestVulnhubFailedSubmissionRetryable(t *testing.T) {
@@ -97,6 +112,8 @@ func TestVulnhubFailedSubmissionRetryable(t *testing.T) {
 		{"failed 503 receipt", &db.VulnhubSubmission{State: db.VulnhubStateFailed, LastErrorCode: "SERVICE_UNAVAILABLE", Receipt: []byte(`{"error":{"status":503,"code":"SERVICE_UNAVAILABLE"}}`)}, true},
 		{"failed 429 receipt", &db.VulnhubSubmission{State: db.VulnhubStateFailed, LastErrorCode: "RATE_LIMITED", Receipt: []byte(`{"error":{"status":429,"code":"RATE_LIMITED"}}`)}, true},
 		{"failed 403 permission", &db.VulnhubSubmission{State: db.VulnhubStateFailed, LastErrorCode: "ARTEX_PROJECT_DENIED", Receipt: []byte(`{"error":{"status":403,"code":"ARTEX_PROJECT_DENIED"}}`)}, false},
+		{"failed WAF HTML 403 (empty code, attempts before increment)", &db.VulnhubSubmission{State: db.VulnhubStateFailed, LastErrorCode: "", LastError: "<!DOCTYPE html><html><head><title>SafeLine</title></head></html>"}, true},
+		{"failed WAF HTML 403 receipt", &db.VulnhubSubmission{State: db.VulnhubStateFailed, LastErrorCode: "", Receipt: []byte(`{"error":{"status":403,"code":"","message":"<!DOCTYPE html><html>challenge</html>"}}`)}, true},
 		{"failed gate", &db.VulnhubSubmission{State: db.VulnhubStateFailed, LastErrorCode: "LOCAL_GATE_FAILED"}, false},
 		{"failed phase locked", &db.VulnhubSubmission{State: db.VulnhubStateFailed, LastErrorCode: "PROJECT_TSF_LOCKED"}, false},
 		{"blocked", &db.VulnhubSubmission{State: db.VulnhubStateBlocked, LastErrorCode: "VULNHUB_UPSTREAM_ERROR"}, false},

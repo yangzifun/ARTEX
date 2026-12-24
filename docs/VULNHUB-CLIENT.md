@@ -624,3 +624,10 @@ ARTEX 控制台 **系统配置** 左侧目录新增独立子页面 **峰巢对�
   - `handlePrePushError` 现在也为 APIError 写 Receipt（`{"error":{"status","code","message"}}`），供后台判断。
 - **UI**：编辑同步动作页面新增自动重试说明（`vulnhubProjectsPanel.rules.autoRetryHint`）；提交状态 Dialog 继续显示 attempts + events（`auto_retry_scheduled`）。
 - **测试**：`server/vulnhub_submit_retry_test.go`：`TestVulnhubSubmitRetryable`（5xx/429/网络/HTML→true；门禁/403/halted/context→false）、`TestVulnhubSubmitRetryLoop`（两次失败后成功=3 calls；非重试=1 call；耗尽=3 calls）、`TestVulnhubFailedSubmissionRetryable`（failed+5xx/429/generic→true；403/门禁/阶段/blocked/halted/submitted→false）。
+
+### 15.17 自动重试补强：WAF HTML 403 + 后台轮次/预算（v0.3.43-vulnhub.17）
+
+- **实测样本（v16 运行期间）**：`submissions total=11 / submitted=5 / blocked=3 / failed=3`；finding 669（`VULNHUB_UPSTREAM_ERROR`，`stream error: stream ID .. INTERNAL_ERROR`）被后台巡扫自动重试 3 次（attempts 1→4，仍失败）；finding 663/666 为 `upload_evidence_failed` **HTTP 403 + `<!DOCTYPE html>` SafeLine 挑战页**，`last_error_code` 为空、`attempts=0`（上传阶段失败发生在 Attempts 自增前）。
+- **WAF HTML 403 识别**：`vulnhubErrorLooksLikeHTMLChallenge`（`<!doctype html` / `<html` / `invalid character '<'` / SafeLine / access too fast）→ `vulnhubSubmitRetryableCause` 返回 true；`vulnhubFailedSubmissionRetryable` 不再因 code 为空直接 false，而是先检查 LastError/Receipt 的 HTML 挑战文本，再走 code/receipt/文本判定。真实 `ARTEX_PROJECT_DENIED` 403 仍 false。
+- **后台轮次/预算**：新增 `vulnhubFailedRetryRounds sync.Map`（每进程每条 submission 最多 1 轮后台重试；成功删除）；`runVulnhubSubmitWithRetryLimit` 支持按剩余预算控制次数（`Attempts>0` 时最多到总 6 次；`Attempts=0` 时后台最多 3 次）；即时路径仍默认 3 次。防止上传阶段失败（Attempts 不增）无限重试。
+- **测试**：新增 WAF HTML 403（错误分类）、空 code/HTML 文本、HTML receipt 可重试、真实 403 不可重试；新增 limit=2 预算测试。`go test ./server -run 'VulnhubSubmitRetry|VulnhubFailedSubmissionRetryable' -count=1` PASS。

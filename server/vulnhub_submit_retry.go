@@ -9,6 +9,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Autumn-27/artex/client/vulnhub"
@@ -38,6 +39,28 @@ const (
 const EnvVulnhubRetryIntervalSeconds = "ARTEX_VULNHUB_RETRY_INTERVAL_SECONDS"
 
 var vulnhubSubmitRetryBackoff = []time.Duration{2 * time.Second, 5 * time.Second}
+
+// vulnhubFailedRetryRounds counts background sweeper rounds per submission.
+// Failures during evidence upload happen before Attempts is incremented, so
+// the attempts column alone cannot bound persistent WAF/permission failures.
+var vulnhubFailedRetryRounds sync.Map // submissionID -> int
+
+// vulnhubErrorLooksLikeHTMLChallenge identifies WAF/SafeLine challenge pages
+// that are returned as HTML (sometimes with HTTP 403) and therefore surface as
+// JSON decode errors or APIErrors with an HTML message. These are transient and
+// retryable, unlike a real ARTEX_PROJECT_DENIED 403.
+func vulnhubErrorLooksLikeHTMLChallenge(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	for _, hint := range []string{"<!doctype html", "<html", "invalid character '<'", "safeline", "access too fast"} {
+		if strings.Contains(lower, hint) {
+			return true
+		}
+	}
+	return false
+}
 
 // vulnhubSubmitRetryable reports whether err is a transient failure that is
 // safe to retry. The same externalId is reused on retries (idempotent replay).
@@ -76,6 +99,9 @@ func vulnhubSubmitRetryableCause(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) {
 		return false
 	}
+	if vulnhubErrorLooksLikeHTMLChallenge(err) {
+		return true
+	}
 	var ae *vulnhub.APIError
 	if errors.As(err, &ae) {
 		return ae.Retryable || ae.Status == http.StatusRequestTimeout || ae.Status == http.StatusTooManyRequests || ae.Status >= 500
@@ -89,8 +115,17 @@ func vulnhubSubmitRetryableCause(err error) bool {
 // transient errors only. It is used by manual single submission, auto-submit,
 // and the background failed-submission sweeper.
 func (s *Server) runVulnhubSubmitWithRetry(ctx context.Context, findingID int64, attempt func(context.Context) (*vulnhubOutcome, error)) (*vulnhubOutcome, error) {
+	return s.runVulnhubSubmitWithRetryLimit(ctx, findingID, vulnhubSubmitRetryAttempts, attempt)
+}
+
+// runVulnhubSubmitWithRetryLimit is the bounded variant used by the background
+// sweeper so the remaining total-attempt budget is not exceeded.
+func (s *Server) runVulnhubSubmitWithRetryLimit(ctx context.Context, findingID int64, maxAttempts int, attempt func(context.Context) (*vulnhubOutcome, error)) (*vulnhubOutcome, error) {
+	if maxAttempts <= 0 {
+		return nil, errors.New("no retry attempts remaining")
+	}
 	var lastErr error
-	for i := 0; i < vulnhubSubmitRetryAttempts; i++ {
+	for i := 0; i < maxAttempts; i++ {
 		if ctx != nil && ctx.Err() != nil {
 			if lastErr != nil {
 				return nil, lastErr
@@ -102,14 +137,14 @@ func (s *Server) runVulnhubSubmitWithRetry(ctx context.Context, findingID int64,
 			return out, nil
 		}
 		lastErr = err
-		if !vulnhubSubmitRetryable(err) || i >= vulnhubSubmitRetryAttempts-1 {
+		if !vulnhubSubmitRetryable(err) || i >= maxAttempts-1 {
 			return nil, err
 		}
 		delay := vulnhubSubmitRetryBackoff[len(vulnhubSubmitRetryBackoff)-1]
 		if i < len(vulnhubSubmitRetryBackoff) {
 			delay = vulnhubSubmitRetryBackoff[i]
 		}
-		log.Printf("[vulnhub] submit finding #%d attempt %d/%d failed (retryable): %v; auto-retry in %s", findingID, i+1, vulnhubSubmitRetryAttempts, err, delay)
+		log.Printf("[vulnhub] submit finding #%d attempt %d/%d failed (retryable): %v; auto-retry in %s", findingID, i+1, maxAttempts, err, delay)
 		s.appendVulnhubAutoRetryEvent(ctx, findingID, err, i+1, delay)
 		if delay <= 0 {
 			continue
@@ -147,6 +182,15 @@ func vulnhubFailedSubmissionRetryable(sub *db.VulnhubSubmission) bool {
 		return false
 	}
 	code := strings.ToUpper(strings.TrimSpace(sub.LastErrorCode))
+	// WAF/SafeLine HTML challenge pages (including 403 with an HTML body) are
+	// transient and must be retried; the same text may be stored with an empty
+	// code when upload_evidence fails before Attempts is incremented.
+	text := strings.ToLower(sub.LastError + " " + string(sub.Receipt))
+	for _, hint := range []string{"<!doctype html", "<html", "invalid character '<'", "safeline", "access too fast"} {
+		if strings.Contains(text, hint) {
+			return true
+		}
+	}
 	if code == "" {
 		return false
 	}
@@ -252,6 +296,13 @@ func (s *Server) retryFailedVulnhubSubmissions(ctx context.Context) {
 		if !vulnhubFailedSubmissionRetryable(sub) {
 			continue
 		}
+		if _, used := vulnhubFailedRetryRounds.Load(sub.ID); used {
+			// One background round (up to 3 more attempts) per submission per
+			// process is enough; this bounds pre-Attempts failures such as
+			// evidence-upload WAF rejections.
+			continue
+		}
+		vulnhubFailedRetryRounds.Store(sub.ID, 1)
 		projectID := s.vulnhubTaskProjectForFinding(ctx, sub.FindingID)
 		if projectID == "" {
 			continue
@@ -266,7 +317,16 @@ func (s *Server) retryFailedVulnhubSubmissions(ctx context.Context) {
 			continue
 		}
 		log.Printf("[vulnhub] auto-retry failed submission finding #%d (attempts=%d, code=%s, project=%s)", sub.FindingID, sub.Attempts, sub.LastErrorCode, projectID)
-		out, rerr := s.runVulnhubSubmitWithRetry(ctx, sub.FindingID, func(c context.Context) (*vulnhubOutcome, error) {
+		remaining := vulnhubSubmitRetryAttempts
+		if sub.Attempts > 0 {
+			if budget := vulnhubSubmitMaxTotalAttempts - sub.Attempts; budget < remaining {
+				remaining = budget
+			}
+		}
+		if remaining <= 0 {
+			continue
+		}
+		out, rerr := s.runVulnhubSubmitWithRetryLimit(ctx, sub.FindingID, remaining, func(c context.Context) (*vulnhubOutcome, error) {
 			return submitter.Submit(c, sub.FindingID, projectID, false)
 		})
 		if rerr != nil {
@@ -274,6 +334,7 @@ func (s *Server) retryFailedVulnhubSubmissions(ctx context.Context) {
 			continue
 		}
 		if out != nil {
+			vulnhubFailedRetryRounds.Delete(sub.ID)
 			log.Printf("[vulnhub] auto-retry submitted finding #%d -> %s %s (idempotent=%v)", sub.FindingID, out.PlatformCode, out.PlatformVulnID, out.Idempotent)
 		}
 	}

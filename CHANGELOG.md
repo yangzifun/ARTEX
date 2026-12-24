@@ -57,6 +57,13 @@
   - **修复**：`client/vulnhub.Status` 改用 `POST /artex/heartbeat` 并映射为 ARTEX actor（平台 `/auth/me` 仅 JWT，服务密钥恒 401，之前「测试连接」会 502）；`restart_required` 对 base_url 做归一化比较（保存未改动的设置不再误报需重启）。
 - **测试/构建**：`client/vulnhub` 全绿（含 ListProjects 6 项）；`server -run 'Vulnhub|SelfUpdateDisabled|...'` 全绿（含 settings 16 项：round-trip/掩码/未知键保留/0600/验证/重启语义/项目分页）；`i18n.test.cjs` 14/14；`npx tsc --noEmit` 0；`NEXT_EXPORT=1 npx next build` 0（36 静态页）；`go build ./...`、`go vet` 0。注：`npm run test:i18n` 仍有一个干净基线可复现的既有 `screen-pages` intelligence 用例失败（与本次无关）。
 
+### 自动重试补强：识别 WAF HTML 403、后台轮次/预算上限（v0.3.43-vulnhub.17，2026-12-24）
+
+- **WAF 挑战页 403 可重试**：实测失败样本中出现 `upload_evidence_failed` 403 + `<!DOCTYPE html>` 安全挑战页（`last_error_code` 为空、`attempts=0`）。`vulnhubErrorLooksLikeHTMLChallenge` 现在识别 `<!doctype html>` / `<html` / `invalid character '<'` / SafeLine / access too fast，并将这类 403 视为瞬时错误重试；真实 `ARTEX_PROJECT_DENIED` 403 仍不重试。
+- **后台轮次/总预算**：失败记录可能在上传证据阶段失败（`Attempts` 尚未自增），仅靠 Attempts 会无限重试。新增 `vulnhubFailedRetryRounds`（每进程每条 submission 最多 1 轮后台重试）、`runVulnhubSubmitWithRetryLimit`（后台按剩余预算决定尝试次数：`Attempts>0` 时最多到总 6 次；Attempts=0 时后台最多 3 次）；即时仍默认 3 次。成功清理轮次标记。
+- 实测（v16 部署期间用户数据）：`submissions total=11 / submitted=5 / blocked=3 / failed=3`；后台巡扫已对 finding 669（`VULNHUB_UPSTREAM_ERROR`，HTTP/2 stream error）自动重试 3 次（attempts 1→4，仍失败）；finding 663/666 为 WAF HTML 403 空 code 失败，v17 将纳入自动重试。新增对应单测（WAF HTML 403/空 code/receipt 可重试；limit=2 预算测试）。
+- 验证：`go build ./...`；`go test ./server -run 'VulnhubSubmitRetry|VulnhubFailedSubmissionRetryable' -count=1` PASS；`tsc` 0；i18n 14/14；Next build 0。
+
 ### 提交失败自动重试（v0.3.43-vulnhub.16，2026-12-24）
 
 - **即时自动重试**：单条提交（手动）与 autoSubmit 均对**瞬时错误**自动重试，单次最多 **3 次尝试**（初始 + 2 次重试），退避 2s / 5s；重试仍复用同一 externalId（幂等，不重复创建漏洞）。新增 `server/vulnhub_submit_retry.go`。
