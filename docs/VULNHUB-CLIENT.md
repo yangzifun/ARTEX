@@ -611,3 +611,16 @@ ARTEX 控制台 **系统配置** 左侧目录新增独立子页面 **峰巢对�
 - **i18n**：`vulnhub-projects-messages.ts` 新增 `rules.edit / rules.on / rules.off / rules.autoSummary / rules.bulkSummary / rules.timeoutSummary / edit.title / edit.description / edit.back / edit.notFound`（zh/en）。
 - **不变**：同步规则页仍不显示项目授权列表；每项目行为默认自动开/批量开/超时30s；删除复测期禁止新发现；设置页仅连接与密钥；后端 project-sync API 不变。
 - **验证**：`tsc` 0；i18n 14/14；Next build 0；`screen-pages` PASS；Go 无改动；实机见部署记录 §17。
+
+### 15.16 提交失败自动重试（v0.3.43-vulnhub.16）
+
+- **即时重试**：新增 `server/vulnhub_submit_retry.go`。单条手动提交（`vulnhubSubmitFinding`）与 autoSubmit（`kickVulnhubAuto`）经 `runVulnhubSubmitWithRetry` 执行：瞬时错误自动重试，单次最多 **3 次尝试**（初始 + 2 次重试），退避 **2s / 5s**；每次重试仍复用同一 externalId，平台侧幂等。
+- **可重试分类**（`vulnhubSubmitRetryable`）：HTTP 408/429/5xx（`APIError.Retryable`）、网络/超时/EOF/连接重置、WAF 挑战页 HTML 引发的 JSON decode 失败（非 APIError 的上游错误）、code 为 `VULNHUB_UPSTREAM_ERROR`/`RATE_LIMITED`/`REQUEST_TIMEOUT` 等。
+  - 不重试：`LOCAL_GATE_FAILED`、平台 400/missing、`ARTEX_PROJECT_DENIED`、`ARTEX_KEY_REVOKED`（halted）、`EXTERNAL_ID_CONFLICT`、`TICKET_CALLBACK_REQUIRED`、`PROJECT_TSF_LOCKED`、`RETEST_NEW_VULN_FORBIDDEN`、`FINDING_NOT_SUBMITTABLE`、`VULNHUB_HALTED`、`STORE_ERROR`/`BUILD_VIEW_FAILED`、context canceled。
+  - 每次重试写 `auto_retry_scheduled` 事件（`retry`、`delay_ms`、`error`）；`Attempts` 每次 `Submit` 自增，状态 Dialog 可查看。
+- **后台巡扫**：`startVulnhubFailedRetry`（`server.New` 中启动）：每 **60s**（env `ARTEX_VULNHUB_RETRY_INTERVAL_SECONDS`，最小 5s）扫描 `ListVulnhubSubmissions` 最多 200 条中 `state=failed` 的记录：
+  - 仅当 `vulnhubFailedSubmissionRetryable`：LastErrorCode 为 `VULNHUB_UPSTREAM_ERROR`/`RATE_LIMITED`/`REQUEST_TIMEOUT`，或 Receipt.error.status 为 408/429/5xx 或对应 code，或 LastError 含 timeout/deadline/connection reset/eof/invalid character '<'/HTTP 5xx/429/too many requests/upstream；blocked/halted/conflict/权限/门禁不重试。
+  - 需要任务绑定项目、当前平台仍授权该项目、无 halt；用 `vulnhubProjectSyncRuleFor` 的 timeout 创建 submitter，`runVulnhubSubmitWithRetry` 重试。总尝试上限 **6 次**（即时 3 次 + 后台最多 3 次）；成功后状态 submitted；软连接/绑定不删除；授权解除时跳过，恢复后可继续。
+  - `handlePrePushError` 现在也为 APIError 写 Receipt（`{"error":{"status","code","message"}}`），供后台判断。
+- **UI**：编辑同步动作页面新增自动重试说明（`vulnhubProjectsPanel.rules.autoRetryHint`）；提交状态 Dialog 继续显示 attempts + events（`auto_retry_scheduled`）。
+- **测试**：`server/vulnhub_submit_retry_test.go`：`TestVulnhubSubmitRetryable`（5xx/429/网络/HTML→true；门禁/403/halted/context→false）、`TestVulnhubSubmitRetryLoop`（两次失败后成功=3 calls；非重试=1 call；耗尽=3 calls）、`TestVulnhubFailedSubmissionRetryable`（failed+5xx/429/generic→true；403/门禁/阶段/blocked/halted/submitted→false）。

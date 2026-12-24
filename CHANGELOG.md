@@ -57,6 +57,17 @@
   - **修复**：`client/vulnhub.Status` 改用 `POST /artex/heartbeat` 并映射为 ARTEX actor（平台 `/auth/me` 仅 JWT，服务密钥恒 401，之前「测试连接」会 502）；`restart_required` 对 base_url 做归一化比较（保存未改动的设置不再误报需重启）。
 - **测试/构建**：`client/vulnhub` 全绿（含 ListProjects 6 项）；`server -run 'Vulnhub|SelfUpdateDisabled|...'` 全绿（含 settings 16 项：round-trip/掩码/未知键保留/0600/验证/重启语义/项目分页）；`i18n.test.cjs` 14/14；`npx tsc --noEmit` 0；`NEXT_EXPORT=1 npx next build` 0（36 静态页）；`go build ./...`、`go vet` 0。注：`npm run test:i18n` 仍有一个干净基线可复现的既有 `screen-pages` intelligence 用例失败（与本次无关）。
 
+### 提交失败自动重试（v0.3.43-vulnhub.16，2026-12-24）
+
+- **即时自动重试**：单条提交（手动）与 autoSubmit 均对**瞬时错误**自动重试，单次最多 **3 次尝试**（初始 + 2 次重试），退避 2s / 5s；重试仍复用同一 externalId（幂等，不重复创建漏洞）。新增 `server/vulnhub_submit_retry.go`。
+  - 可重试：HTTP 408/429/5xx、网络/超时/EOF/连接重置、WAF 挑战 HTML 导致 JSON decode 失败、无状态码的上游错误。
+  - 不重试：本地门禁 422、平台要素缺失 4xx、授权/项目拒绝/密钥吊销（含 halted）、冲突、工单回调、项目阶段锁定、复测禁止新发现、本地构建/存储错误、context 取消。
+- **后台失败重试巡扫**：每 60s（`ARTEX_VULNHUB_RETRY_INTERVAL_SECONDS` 可调，最小 5s）扫描 `vulnhub_submissions` 中 state=failed 且上次错误可重试的提交：仅当任务已绑定项目且当前平台仍授权该项目时，按该项目的超时规则重试；总尝试次数上限 **6 次**（即时 3 次 + 后台最多 3 次）；遇到 halt 跳过；软连接/绑定不删；成功/永久错误后自动停止。`handlePrePushError` 现在也保存 receipt（status/code），便于后台判断 5xx/403。
+  - 重试会写审计事件 `auto_retry_scheduled`（含 retry 序号、delay_ms、error）；失败重试仍计入 `Attempts`，状态 Dialog 可见。
+  - 可重试失败限定：`VULNHUB_UPSTREAM_ERROR` / `RATE_LIMITED` / `REQUEST_TIMEOUT`、receipt 中 status 408/429/5xx、或错误文本含 timeout/deadline/connection reset/eof/invalid character '<'/HTTP 5xx/429/too many requests/upstream；blocked/halted/conflict/权限/门禁永不后台重试。
+- **UI**：编辑同步动作页面增加自动重试说明（仅瞬时错误；最多 3 次尝试 + 后台至总计 6 次）；原提交状态 Dialog 的 attempts/events 可观察重试。
+- 测试：新增 `server/vulnhub_submit_retry_test.go`（3 类：错误可重试分类、重试循环成功/非重试立即停止/耗尽 3 次、持久 failed 记录后台可重试分类）。`go build ./...`、`go test ./server -run 'VulnhubSubmitRetry|VulnhubFailedSubmissionRetryable|Vulnhub|ProjectSync' -count=1` PASS；`tsc` 0；i18n 14/14；Next build 0；`screen-pages` PASS。
+
 ### 「同步规则」增加同步动作编辑页面（v0.3.43-vulnhub.15，2026-12-24）
 
 - **主页面只显示项目卡片**：同步规则页项目卡片移除内联的自动提交/批量提交/超时/保存表单，改为紧凑摘要（自动提交 开/关、批量提交 开/关、超时 N 秒）+ **「编辑」** 按钮；任务—项目连线、点击/拖拽连接保持不变。

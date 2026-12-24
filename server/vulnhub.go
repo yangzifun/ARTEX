@@ -366,6 +366,9 @@ func (v *vulnhubSubmitter) handlePrePushError(ctx context.Context, base *db.Vuln
 		base.State = db.VulnhubStateFailed
 		base.LastErrorCode = ae.Code
 		base.LastError = ae.Message
+		base.Receipt = jsonRaw(map[string]any{
+			"error": map[string]any{"status": ae.Status, "code": ae.Code, "message": ae.Message},
+		})
 		saved, _ := v.store.UpsertVulnhubSubmission(ctx, base)
 		_ = v.store.AppendVulnhubEvent(ctx, saved.ID, base.FindingID, stage+"_failed", map[string]any{
 			"status": ae.Status, "code": ae.Code, "message": ae.Message,
