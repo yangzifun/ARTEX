@@ -57,6 +57,19 @@
   - **修复**：`client/vulnhub.Status` 改用 `POST /artex/heartbeat` 并映射为 ARTEX actor（平台 `/auth/me` 仅 JWT，服务密钥恒 401，之前「测试连接」会 502）；`restart_required` 对 base_url 做归一化比较（保存未改动的设置不再误报需重启）。
 - **测试/构建**：`client/vulnhub` 全绿（含 ListProjects 6 项）；`server -run 'Vulnhub|SelfUpdateDisabled|...'` 全绿（含 settings 16 项：round-trip/掩码/未知键保留/0600/验证/重启语义/项目分页）；`i18n.test.cjs` 14/14；`npx tsc --noEmit` 0；`NEXT_EXPORT=1 npx next build` 0（36 静态页）；`go build ./...`、`go vet` 0。注：`npm run test:i18n` 仍有一个干净基线可复现的既有 `screen-pages` intelligence 用例失败（与本次无关）。
 
+### 峰巢漏洞获取/提交功能落地（v0.3.43-vulnhub.7，2026-12-24）
+
+- **新增「峰巢漏洞」控制台页面** `/function/vulnhub`（侧栏「功能 → 峰巢漏洞」，`Send` 图标）。顶部连接状态/配置提示；两个 Tab：
+  - **峰巢漏洞**：`GET /api/vulnhub/vulns` 只读拉取峰巢漏洞列表，支持项目/搜索/严重性/状态/flowState 筛选、分页（10/20/50）、刷新、空/错误态；点击行/查看打开详情 Dialog，`GET /api/vulnhub/vulns/{id}` + `GET /api/vulnhub/vulns/{id}/evidences` 展示编号/标题/严重性/流程/位置/外部 ID/项目归属/证据（文件名/类型/大小/说明）；明确标注「只读获取，不写入 ARTEX 本地发现」。
+  - **提交记录**：新增 `GET /api/vulnhub/submissions`（新后端只读接口，limit≤500，可选 projectId/findingId；轻量 DTO 不返回 gate/payload/receipt；best-effort 补 finding_name/severity/task_id）→ 列出本地提交映射（finding 链接、state 徽标、平台编号/vulnId、verification、attempts、last_error、更新时间），空态引导去发现页。
+- **Findings 页接入峰巢提交/状态**：
+  - 行内操作列新增峰巢图标按钮：无提交记录时打开提交 Dialog，已有记录时打开提交状态 Dialog；名称列显示提交 state/code 徽标（刷新后仍可见，来自提交映射列表）。任务视图/旧调用方不传新 props 时 DOM 不变；操作列从 48→60（`min-w` 60→64rem）避免按钮拥挤。
+  - 工具栏勾选后发现「提交峰巢」按钮：支持**逐条提交**（实时进度、逐条结果、缺失要素）与**批量异步提交**（`bulk-async` job/items），默认模式读取 `vulnhub.bulk_async` 开关（真正让设置项生效）。批量异步提示「结果不写入本地提交记录」；单条/逐条成功会写入 `vulnhub_submissions` 并刷新徽标。
+  - 提交 Dialog：项目选择（授权项目）、单条/多条、错误码/message、`missing[]`/`warnings[]`、`halted` 提示与设置链接；`ApiError.data` 新增完整错误 JSON 供缺失要素展示。状态 Dialog：读取 `GET /api/exploration/findings/{id}/vulnhub`，展示 submission 摘要与 events，无记录时可一键打开提交 Dialog。
+  - 新增 API client/types：`vulnhubVulns / vulnhubVuln / vulnhubVulnEvidences / vulnhubSubmissions / vulnhubFindingState / submitFindingToVulnhub / bulkVulnhubSubmit / vulnhubJob` 及 17 个新 TS 类型；i18n 新增 `vulnhubPage.*` 132 keys、`vulnhubAction.*` 129 keys；侧栏 `nav.vulnhub`。
+  - 仍未做（审计剩余项）：复测/工单/链路/证据的专门控制台入口（后端 API 已有）；Agent 专用工具；峰巢→本地 import/sync（页面明确只读）。
+- 验证：Go build/test（client 98 + server VulnHub 相关，含新 `VulnhubSubmissions` 测试，全部 PASS）；`npx tsc --noEmit` 0；`i18n.test.cjs` 14/14（新增 5 个 TSX 文件纳入 migrated list）；`NEXT_EXPORT=1 npx next build` 0；新页面 `/function/vulnhub` 已生成。
+
 ### 峰巢对接：去除出口 IP + 范围加载限速，避免 WAF 468（v0.3.43-vulnhub.6，2026-12-24）
 
 - **设置页删除「出口 IP」**：连接状态卡不再展示 `heartbeat.egress_ip`（同步移除 `settings.vulnhub.status.egressIp` 中英文 key；状态接口字段保留，仅隐藏展示）。

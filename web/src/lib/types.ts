@@ -2380,3 +2380,186 @@ export interface VulnhubTestResult {
   actor?: VulnhubActor;
   project?: VulnhubTestProject;
 }
+
+// ---- VulnHub vulnerability fetch / submission UI ----
+
+export type VulnhubSubmissionState =
+  | "pending"
+  | "submitting"
+  | "submitted"
+  | "blocked"
+  | "failed"
+  | "conflict"
+  | "halted"
+  | string;
+
+export interface VulnhubSubmissionEvent {
+  id: number;
+  submission_id?: number;
+  finding_id?: number;
+  kind: string;
+  detail?: unknown;
+  created_at?: string;
+}
+
+export interface VulnhubSubmission {
+  id: number;
+  finding_id: number;
+  case_id?: number;
+  project_id: string;
+  external_id?: string;
+  platform_vuln_id?: string;
+  platform_code?: string;
+  state: VulnhubSubmissionState;
+  verification?: string;
+  attempts?: number;
+  last_error_code?: string;
+  last_error?: string;
+  submitted_at?: string;
+  created_at?: string;
+  updated_at?: string;
+  /** Enriched by GET /api/vulnhub/submissions (best-effort). */
+  finding_name?: string;
+  finding_severity?: string;
+  finding_task_id?: number | null;
+  gate?: unknown;
+  payload?: unknown;
+  receipt?: unknown;
+}
+
+export interface VulnhubSubmissionList {
+  ok: boolean;
+  items: VulnhubSubmission[];
+  total: number;
+}
+
+export interface VulnhubFindingState {
+  configured?: boolean;
+  auto_submit?: boolean;
+  default_project_id?: string;
+  submission?: VulnhubSubmission | null;
+  events?: VulnhubSubmissionEvent[];
+  config_error?: string;
+}
+
+export interface VulnhubSubmitResult {
+  ok: boolean;
+  submission?: VulnhubSubmission | null;
+  idempotent?: boolean;
+  dedup?: string;
+  verification?: string;
+  platform_vuln_id?: string;
+  platform_code?: string;
+  warnings?: string[];
+}
+
+export interface VulnhubVulnSummary {
+  id: string;
+  code?: string;
+  title?: string;
+  severity?: string;
+  location?: string;
+  externalId?: string;
+  vulnType?: string;
+  status?: string;
+  flowState?: string;
+  dedup?: string;
+  idempotent?: boolean;
+  projectId?: string;
+}
+
+export interface VulnhubVulnDetail extends VulnhubVulnSummary {
+  project?: { id?: string; name?: string; code?: string; status?: string };
+  [key: string]: unknown;
+}
+
+export interface VulnhubVulnListParams {
+  projectId?: string;
+  page?: number;
+  pageSize?: number;
+  q?: string;
+  severity?: string;
+  status?: string;
+  flowState?: string;
+}
+
+export interface VulnhubVulnList {
+  ok: boolean;
+  items: VulnhubVulnSummary[];
+  total: number;
+  page?: number;
+  pageSize?: number;
+  project_id?: string;
+}
+
+export interface VulnhubVulnDetailResult {
+  ok: boolean;
+  vuln: VulnhubVulnDetail;
+  vuln_id?: string;
+  project_id?: string;
+  project_verified?: boolean;
+}
+
+export interface VulnhubVulnEvidenceList {
+  ok: boolean;
+  items: Array<Record<string, unknown>>;
+  total?: number;
+  project_id?: string;
+  vuln_id?: string;
+}
+
+export interface VulnhubBulkItem {
+  index?: number;
+  kind?: string;
+  finding_id?: number;
+  external_id?: string;
+  title?: string;
+  status?: string;
+  code?: string;
+  message?: string;
+  missing?: Array<{ field?: string; message?: string; [key: string]: unknown }>;
+  warnings?: string[];
+  evidence_count?: number;
+  [key: string]: unknown;
+}
+
+export interface VulnhubJob {
+  jobId?: string;
+  status?: string;
+  stage?: string;
+  kind?: string;
+  batchKey?: string;
+  received?: number;
+  dedupHit?: boolean;
+  results?: Array<{ index?: number; externalId?: string; id?: string; code?: string; dedup?: string; error?: string }>;
+  error?: string;
+  [key: string]: unknown;
+}
+
+export interface VulnhubBulkSubmitResult {
+  ok: boolean;
+  project_id?: string;
+  projectId?: string;
+  mode?: string;
+  batch_key?: string;
+  batch_key_auto?: boolean;
+  job?: VulnhubJob;
+  job_id?: string;
+  jobId?: string;
+  status?: string;
+  dedup_hit?: boolean;
+  total?: number;
+  sent?: number;
+  skipped?: number;
+  items?: VulnhubBulkItem[];
+  warnings?: string[];
+}
+
+export interface VulnhubJobResult {
+  ok: boolean;
+  job?: VulnhubJob;
+  job_id?: string;
+  jobId?: string;
+  status?: string;
+  project_id?: string;
+}

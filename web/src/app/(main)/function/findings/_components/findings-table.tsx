@@ -6,11 +6,13 @@ import Link from "next/link";
 import {
   ArrowUpRightIcon,
   ChevronRightIcon,
+  EyeIcon,
   FileTextIcon,
   FlaskConicalIcon,
   FolderIcon,
   FolderOpenIcon,
   RotateCcwIcon,
+  SendIcon,
   ShieldAlertIcon,
   StickyNoteIcon,
   Trash2Icon,
@@ -40,6 +42,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { vulnhubStateBadgeClass, vulnhubStateLabel } from "@/components/vulnhub-finding-state-dialog";
 import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
 import { statusMeta } from "@/lib/status";
 import type {
@@ -49,6 +52,7 @@ import type {
   FindingCaseListRow,
   FindingStatus,
   Severity,
+  VulnhubSubmission,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -131,6 +135,10 @@ interface FindingsTableProps {
   onDelete: (finding: Finding) => void;
   /** 全选框的无障碍标签,平铺视图与分组视图措辞不同。 */
   selectAllLabel?: string;
+  /** 峰巢提交状态映射:finding_id -> 最新提交记录;未传时保持旧调用方行为不变。 */
+  vulnhubStates?: Record<string, VulnhubSubmission>;
+  /** 行内峰巢操作:已有提交记录时查看状态,否则打开提交对话框。 */
+  onVulnhubAction?: (finding: Finding) => void;
 }
 
 // FindingsTable 是发现列表的表格主体,平铺视图与按任务分组视图共用同一份行渲染
@@ -157,6 +165,8 @@ export function FindingsTable({
   onDeepen,
   onDelete,
   selectAllLabel,
+  vulnhubStates = {},
+  onVulnhubAction,
 }: FindingsTableProps) {
   const { ui } = useUITranslation();
 
@@ -191,11 +201,13 @@ export function FindingsTable({
     activeRetests,
     onDeepen,
     onDelete,
+    vulnhubStates,
+    onVulnhubAction,
   };
 
   return (
     /* 固定列宽保证展开内容不撑开表格；窄屏只在表格内部横向滚动。 */
-    <Table className="min-w-[60rem] table-fixed">
+    <Table className="min-w-[64rem] table-fixed">
       {hideHeader ? (
         <colgroup>
           <col className="w-8" />
@@ -206,7 +218,7 @@ export function FindingsTable({
           <col className="w-28" />
           <col className="w-32" />
           <col className="w-24" />
-          <col className="w-48" />
+          <col className="w-60" />
         </colgroup>
       ) : null}
       {!hideHeader ? (
@@ -226,7 +238,7 @@ export function FindingsTable({
             <TableHead className="w-28">{ui("screen.6320b4a8722a85")}</TableHead>
             <TableHead className="w-32">{ui("screen.9f232c4d19886f")}</TableHead>
             <TableHead className="w-24">{ui("screen.8b6ff498515bcc")}</TableHead>
-            <TableHead className="w-48">{ui("screen.ed31fbb483ee1b")}</TableHead>
+            <TableHead className="w-60">{ui("screen.ed31fbb483ee1b")}</TableHead>
           </TableRow>
         </TableHeader>
       ) : null}
@@ -238,6 +250,22 @@ export function FindingsTable({
           const rowKey = findingRowKey(f);
           const open = expandedKey === rowKey;
           const retest = f.finding_id ? activeRetests[f.finding_id] : undefined;
+          const submission = f.finding_id ? vulnhubStates[f.finding_id] : undefined;
+          const vulnhubStateText = submission ? submission.platform_code || vulnhubStateLabel(submission.state, t) : "";
+          const nameNode = f.finding_id ? (
+            <Link
+              href={`/function/findings/detail?id=${f.finding_id}`}
+              onClick={(e) => e.stopPropagation()}
+              className={cn("truncate font-medium hover:text-primary hover:underline", submission && "min-w-0")}
+              title={ui("screen.232a97b3cf149e")}
+            >
+              {f.name || f.vulnclass || ui("screen.54b89f90127458")}
+            </Link>
+          ) : (
+            <span className={cn("truncate font-medium", submission && "min-w-0")}>
+              {f.name || f.vulnclass || ui("screen.54b89f90127458")}
+            </span>
+          );
           return (
             <React.Fragment key={rowKey}>
               <TableRow
@@ -274,19 +302,19 @@ export function FindingsTable({
                 </TableCell>
                 <TableCell className="max-w-md">
                   <div className="flex min-w-0 flex-col gap-0.5">
-                    {f.finding_id ? (
-                      <Link
-                        href={`/function/findings/detail?id=${f.finding_id}`}
-                        onClick={(e) => e.stopPropagation()}
-                        className="truncate font-medium hover:text-primary hover:underline"
-                        title={ui("screen.232a97b3cf149e")}
-                      >
-                        {f.name || f.vulnclass || ui("screen.54b89f90127458")}
-                      </Link>
+                    {submission ? (
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        {nameNode}
+                        <Badge
+                          variant="outline"
+                          className={cn("shrink-0", vulnhubStateBadgeClass(submission.state))}
+                          title={vulnhubStateText}
+                        >
+                          {t("vulnhubAction.badge.label", { value: vulnhubStateText })}
+                        </Badge>
+                      </div>
                     ) : (
-                      <span className="truncate font-medium">
-                        {f.name || f.vulnclass || ui("screen.54b89f90127458")}
-                      </span>
+                      nameNode
                     )}
                     <span className="truncate text-xs text-muted-foreground">{f.summary}</span>
                     {f.remark ? (
@@ -348,6 +376,26 @@ export function FindingsTable({
                 <TableCell className="text-xs text-muted-foreground tabular-nums">{fmtTime(f.ts, ui)}</TableCell>
                 <TableCell onClick={(e) => e.stopPropagation()}>
                   <div className="flex items-center gap-1">
+                    {onVulnhubAction && f.finding_id ? (
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        className={cn(
+                          "size-7",
+                          submission
+                            ? "text-emerald-600 hover:text-emerald-700 dark:text-emerald-300"
+                            : "text-muted-foreground",
+                        )}
+                        aria-label={submission ? t("vulnhubAction.row.viewState") : t("vulnhubAction.row.submit")}
+                        title={submission ? t("vulnhubAction.row.viewState") : t("vulnhubAction.row.submit")}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          onVulnhubAction(f);
+                        }}
+                      >
+                        {submission ? <EyeIcon className="size-4" /> : <SendIcon className="size-4" />}
+                      </Button>
+                    ) : null}
                     {retest ? (
                       <Button asChild size="sm" variant="ghost">
                         <Link href={`/chat?c=${retest.conversation_id}`} title={ui("screen.5a43849420b2d1")}>

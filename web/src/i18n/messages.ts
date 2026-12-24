@@ -10,6 +10,8 @@ import { settingsMessages } from "./settings-messages";
 import { settingsRuntimeMessages } from "./settings-runtime-messages";
 import { taskMessages } from "./task-messages";
 import { termsMessages } from "./terms";
+import { vulnhubActionMessages } from "./vulnhub-action-messages";
+import { vulnhubPageMessages } from "./vulnhub-page-messages";
 
 // Keep both languages together so each product message has an explicit translation.
 export const messages = {
@@ -25,6 +27,8 @@ export const messages = {
   ...overviewMessages,
   ...settingsMessages,
   ...settingsRuntimeMessages,
+  ...vulnhubPageMessages,
+  ...vulnhubActionMessages,
   "common.cancel": ["取消", "Cancel"],
   "common.retry": ["重试", "Retry"],
   "common.close": ["关闭", "Close"],
@@ -46,6 +50,7 @@ export const messages = {
   "nav.tasks": ["任务", "Tasks"],
   "nav.schedules": ["计划任务", "Schedules"],
   "nav.findings": ["发现", "Findings"],
+  "nav.vulnhub": ["峰巢漏洞", "VulnHub vulns"],
   "nav.traffic": ["流量", "Traffic"],
   "nav.repeater": ["请求重发", "Repeater"],
   "nav.commands": ["工具执行", "Tool executions"],

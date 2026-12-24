@@ -11,6 +11,7 @@ import {
   DownloadIcon,
   InfoIcon,
   SearchIcon,
+  SendIcon,
   ShieldAlertIcon,
   SparklesIcon,
   Trash2Icon,
@@ -43,6 +44,8 @@ import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { VulnhubFindingStateDialog } from "@/components/vulnhub-finding-state-dialog";
+import { VulnhubSubmitDialog } from "@/components/vulnhub-submit-dialog";
 import { useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
@@ -56,6 +59,8 @@ import type {
   FindingStats,
   FindingStatus,
   Severity,
+  VulnhubStatus,
+  VulnhubSubmission,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -137,6 +142,43 @@ const EMPTY_STATS: FindingStats = {
   tasks: [],
 };
 
+// Newest submission wins per finding so a reload restores the current state badge.
+function latestVulnhubSubmissionMap(items: VulnhubSubmission[]): Record<string, VulnhubSubmission> {
+  const timeOf = (value?: string) => {
+    if (!value) return 0;
+    const ms = Date.parse(value);
+    return Number.isFinite(ms) ? ms : 0;
+  };
+  const sorted = [...items].sort((left, right) => {
+    const leftTime = timeOf(left.updated_at ?? left.created_at);
+    const rightTime = timeOf(right.updated_at ?? right.created_at);
+    if (leftTime !== rightTime) return rightTime - leftTime;
+    return (right.id ?? 0) - (left.id ?? 0);
+  });
+  const map: Record<string, VulnhubSubmission> = {};
+  for (const item of sorted) {
+    const key = String(item.finding_id);
+    if (!map[key]) map[key] = item;
+  }
+  return map;
+}
+
+// Selected rows can come from a view whose finding objects are not loaded (e.g. cases),
+// so keep just enough of a Finding for the submit dialog's labels and numeric id.
+function minimalVulnhubFinding(id: string): Finding {
+  return {
+    id,
+    finding_id: id,
+    name: `#${id}`,
+    vulnclass: "",
+    severity: "low",
+    status: "pending",
+    summary: "",
+    evidence: "",
+    ts: "",
+  };
+}
+
 export default function FindingsPage() {
   const { ui, liveUI } = useUITranslation();
 
@@ -169,6 +211,10 @@ export default function FindingsPage() {
   const [deepenFinding, setDeepenFinding] = React.useState<Finding | null>(null);
   const [retestFinding, setRetestFinding] = React.useState<Finding | null>(null);
   const [activeRetests, setActiveRetests] = React.useState<Record<string, ActiveFindingRetest>>({});
+  const [vulnhubStatus, setVulnhubStatus] = React.useState<VulnhubStatus | null>(null);
+  const [vulnhubSubmissionMap, setVulnhubSubmissionMap] = React.useState<Record<string, VulnhubSubmission>>({});
+  const [vulnhubSubmitFindings, setVulnhubSubmitFindings] = React.useState<Finding[] | null>(null);
+  const [vulnhubStateFinding, setVulnhubStateFinding] = React.useState<Finding | null>(null);
   const activeRetestFingerprint = Object.values(activeRetests)
     .map((item) => item.id)
     .join(",");
@@ -312,6 +358,62 @@ export default function FindingsPage() {
       return next;
     });
   }, []);
+
+  // 峰巢提交映射与连接状态:挂载时拉一次,提交成功后由 refreshVulnhubAfterSubmit 再刷。
+  const refreshVulnhubSubmissions = React.useCallback(async () => {
+    try {
+      const result = await api.vulnhubSubmissions({ limit: 500 });
+      setVulnhubSubmissionMap(latestVulnhubSubmissionMap(result.items));
+    } catch {
+      // Keep the last successful mapping; the page stays usable while VulnHub is unavailable.
+    }
+  }, []);
+
+  const refreshVulnhubStatus = React.useCallback(async () => {
+    try {
+      setVulnhubStatus(await api.vulnhubStatus());
+    } catch {
+      // Status is best-effort; until it loads, toolbar and row actions stay available.
+    }
+  }, []);
+
+  const refreshVulnhubAfterSubmit = React.useCallback(() => {
+    void refreshVulnhubSubmissions();
+    void refreshVulnhubStatus();
+  }, [refreshVulnhubStatus, refreshVulnhubSubmissions]);
+
+  React.useEffect(() => {
+    void refreshVulnhubStatus();
+    void refreshVulnhubSubmissions();
+  }, [refreshVulnhubStatus, refreshVulnhubSubmissions]);
+
+  const openVulnhubAction = React.useCallback(
+    (finding: Finding) => {
+      if (!finding.finding_id) return;
+      if (vulnhubSubmissionMap[finding.finding_id]) setVulnhubStateFinding(finding);
+      else setVulnhubSubmitFindings([finding]);
+    },
+    [vulnhubSubmissionMap],
+  );
+
+  const openVulnhubSubmitForSelected = React.useCallback(() => {
+    const known = new Map<string, Finding>();
+    for (const finding of flat.items) {
+      if (finding.finding_id) known.set(finding.finding_id, finding);
+    }
+    for (const state of Object.values(groupFindings)) {
+      for (const finding of state.items) {
+        if (finding.finding_id) known.set(finding.finding_id, finding);
+      }
+    }
+    const selected: Finding[] = [];
+    for (const id of selectedIds) {
+      selected.push(known.get(id) ?? minimalVulnhubFinding(id));
+    }
+    if (selected.length > 0) setVulnhubSubmitFindings(selected);
+  }, [flat.items, groupFindings, selectedIds]);
+
+  const vulnhubUnconfigured = vulnhubStatus !== null && !vulnhubStatus.configured;
 
   // 打开导出弹窗时,若有勾选项则默认范围切到「选中」,否则「当前筛选」。
   function openExport() {
@@ -978,6 +1080,8 @@ export default function FindingsPage() {
     activeRetests,
     onDeepen: openDeepen,
     onDelete: deleteFinding,
+    vulnhubStates: vulnhubSubmissionMap,
+    onVulnhubAction: openVulnhubAction,
   };
 
   // 平铺视图与资产视图右侧是同一张表 + 同一份分页,只是筛选条件不同。
@@ -1166,6 +1270,17 @@ export default function FindingsPage() {
               {reviewing ? <Spinner /> : <SparklesIcon />}
               {reviewing ? t("findingsAutoMerge.running") : t("findingsAutoMerge.button")}
             </Button>
+            {selectedIds.size > 0 && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={vulnhubUnconfigured}
+                title={vulnhubUnconfigured ? t("vulnhubAction.toolbar.unconfigured") : undefined}
+                onClick={openVulnhubSubmitForSelected}
+              >
+                <SendIcon /> {t("vulnhubAction.toolbar.submit")}
+              </Button>
+            )}
             <Button size="sm" variant="outline" onClick={openExport}>
               <DownloadIcon /> {ui("screen.76420433f22d1c")}
             </Button>
@@ -1403,6 +1518,32 @@ export default function FindingsPage() {
             setActiveRetests((current) => ({ ...current, [findingId]: active }));
           }}
           onClose={() => setRetestFinding(null)}
+        />
+      ) : null}
+
+      {vulnhubSubmitFindings ? (
+        <VulnhubSubmitDialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setVulnhubSubmitFindings(null);
+          }}
+          findings={vulnhubSubmitFindings}
+          onSubmitted={refreshVulnhubAfterSubmit}
+        />
+      ) : null}
+
+      {vulnhubStateFinding ? (
+        <VulnhubFindingStateDialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setVulnhubStateFinding(null);
+          }}
+          finding={vulnhubStateFinding}
+          onResubmit={() => {
+            const target = vulnhubStateFinding;
+            setVulnhubStateFinding(null);
+            if (target) setVulnhubSubmitFindings([target]);
+          }}
         />
       ) : null}
 
