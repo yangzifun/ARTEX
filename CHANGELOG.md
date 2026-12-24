@@ -57,6 +57,13 @@
   - **修复**：`client/vulnhub.Status` 改用 `POST /artex/heartbeat` 并映射为 ARTEX actor（平台 `/auth/me` 仅 JWT，服务密钥恒 401，之前「测试连接」会 502）；`restart_required` 对 base_url 做归一化比较（保存未改动的设置不再误报需重启）。
 - **测试/构建**：`client/vulnhub` 全绿（含 ListProjects 6 项）；`server -run 'Vulnhub|SelfUpdateDisabled|...'` 全绿（含 settings 16 项：round-trip/掩码/未知键保留/0600/验证/重启语义/项目分页）；`i18n.test.cjs` 14/14；`npx tsc --noEmit` 0；`NEXT_EXPORT=1 npx next build` 0（36 静态页）；`go build ./...`、`go vet` 0。注：`npm run test:i18n` 仍有一个干净基线可复现的既有 `screen-pages` intelligence 用例失败（与本次无关）。
 
+### 「同步规则」增加同步动作编辑页面（v0.3.43-vulnhub.15，2026-12-24）
+
+- **主页面只显示项目卡片**：同步规则页项目卡片移除内联的自动提交/批量提交/超时/保存表单，改为紧凑摘要（自动提交 开/关、批量提交 开/关、超时 N 秒）+ **「编辑」** 按钮；任务—项目连线、点击/拖拽连接保持不变。
+- **独立编辑页面**：点击项目卡片「编辑」进入「编辑同步动作」页面（同 Tab 内编辑视图：返回同步规则 + 项目信息 + 提交行为表单）；修改自动提交/批量提交/请求超时（1–300），保存成功后 toast 并自动返回同步规则；失败保留错误提示与草稿（`saveProjectRule` 返回成功标记）；已解除授权项目仍只读/暂停推送。
+- 新增 i18n：`rules.edit` / `rules.on` / `rules.off` / `rules.autoSummary` / `rules.bulkSummary` / `rules.timeoutSummary` / `edit.title` / `edit.description` / `edit.back` / `edit.notFound`（zh/en）。
+- 验证：`tsc` 0；i18n 14/14；Next build 0；`screen-pages` PASS；Go 无改动。
+
 ### 「同步规则」：任务—项目连线 + 每项目提交行为（v0.3.43-vulnhub.14，2026-12-24）
 
 - **页面重构**：峰巢同步「项目与任务」Tab 改名 **「同步规则」**（`VulnhubProjectsPanel` 重写）：

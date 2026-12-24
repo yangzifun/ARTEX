@@ -603,3 +603,11 @@ ARTEX 控制台 **系统配置** 左侧目录新增独立子页面 **峰巢对�
   - `/vulnhub/test` 仍用当前授权第一个项目；`/vulnhub/projects` 仅当前授权。
 - **host config**：`autoSubmit=true`、`bulkAsync=true`、`blockNewInRetest=false`、`timeoutSeconds=30`、`scopeGuard=false`、`defaultProjectId=""`、`projectIds=18` 保留（软连接不删）。
 - **验证**：`go build ./...`；`go test ./server -run 'Vulnhub|ProjectSync' -count=1` PASS；`tsc` 0；i18n 14/14；Next build 0；`screen-pages` PASS；实机见部署记录 §16。
+
+### 15.15 「同步规则」增加同步动作编辑页面（v0.3.43-vulnhub.15）
+
+- **主页面项目卡片仅显示摘要 + 编辑按钮**：项目卡片不再内联自动提交/批量提交/超时表单；显示已保存规则摘要（自动提交 开/关、批量提交 开/关、超时 N 秒）+ 「编辑」按钮；连线/点击任务→项目连接/拖拽与授权解除状态不变。
+- **编辑同步动作页面**：`VulnhubProjectsPanel` 内新增编辑视图（`editRuleProjectId` 状态）：标题「编辑同步动作」、返回「同步规则」按钮、项目名称/编号/阶段/ID、提交行为表单（自动提交/批量提交开关、请求超时 1–300 输入、保存规则）；保存调用 `saveProjectRule`，成功后 toast 并自动返回同步规则页面；验证失败/请求失败保留草稿与错误；已解除授权项目只读并显示暂停推送说明。草稿/错误沿用 `ruleDrafts`/`ruleErrors`；`saveProjectRule` 返回 boolean 以决定是否返回。
+- **i18n**：`vulnhub-projects-messages.ts` 新增 `rules.edit / rules.on / rules.off / rules.autoSummary / rules.bulkSummary / rules.timeoutSummary / edit.title / edit.description / edit.back / edit.notFound`（zh/en）。
+- **不变**：同步规则页仍不显示项目授权列表；每项目行为默认自动开/批量开/超时30s；删除复测期禁止新发现；设置页仅连接与密钥；后端 project-sync API 不变。
+- **验证**：`tsc` 0；i18n 14/14；Next build 0；`screen-pages` PASS；Go 无改动；实机见部署记录 §17。

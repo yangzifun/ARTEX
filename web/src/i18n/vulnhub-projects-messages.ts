@@ -173,4 +173,17 @@ export const vulnhubProjectsMessages: Record<string, readonly [string, string]> 
     "请求超时必须是 1–300 之间的整数",
     "Timeout must be a whole number between 1 and 300",
   ],
+  "vulnhubProjectsPanel.rules.edit": ["编辑", "Edit"],
+  "vulnhubProjectsPanel.rules.on": ["开", "On"],
+  "vulnhubProjectsPanel.rules.off": ["关", "Off"],
+  "vulnhubProjectsPanel.rules.autoSummary": ["自动提交 {{value}}", "Auto-submit {{value}}"],
+  "vulnhubProjectsPanel.rules.bulkSummary": ["批量提交 {{value}}", "Bulk submission {{value}}"],
+  "vulnhubProjectsPanel.rules.timeoutSummary": ["超时 {{value}} 秒", "Timeout {{value}}s"],
+  "vulnhubProjectsPanel.edit.title": ["编辑同步动作", "Edit sync actions"],
+  "vulnhubProjectsPanel.edit.description": [
+    "配置项目「{{project}}」的提交行为；保存后立即生效并返回同步规则。",
+    "Configure submission behavior for project “{{project}}”. It takes effect on save and returns to Sync rules.",
+  ],
+  "vulnhubProjectsPanel.edit.back": ["返回同步规则", "Back to Sync rules"],
+  "vulnhubProjectsPanel.edit.notFound": ["项目不存在或已不在当前列表中。", "The project no longer exists or is not in the current list."],
 };
