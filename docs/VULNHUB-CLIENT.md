@@ -631,3 +631,11 @@ ARTEX 控制台 **系统配置** 左侧目录新增独立子页面 **峰巢对�
 - **WAF HTML 403 识别**：`vulnhubErrorLooksLikeHTMLChallenge`（`<!doctype html` / `<html` / `invalid character '<'` / SafeLine / access too fast）→ `vulnhubSubmitRetryableCause` 返回 true；`vulnhubFailedSubmissionRetryable` 不再因 code 为空直接 false，而是先检查 LastError/Receipt 的 HTML 挑战文本，再走 code/receipt/文本判定。真实 `ARTEX_PROJECT_DENIED` 403 仍 false。
 - **后台轮次/预算**：新增 `vulnhubFailedRetryRounds sync.Map`（每进程每条 submission 最多 1 轮后台重试；成功删除）；`runVulnhubSubmitWithRetryLimit` 支持按剩余预算控制次数（`Attempts>0` 时最多到总 6 次；`Attempts=0` 时后台最多 3 次）；即时路径仍默认 3 次。防止上传阶段失败（Attempts 不增）无限重试。
 - **测试**：新增 WAF HTML 403（错误分类）、空 code/HTML 文本、HTML receipt 可重试、真实 403 不可重试；新增 limit=2 预算测试。`go test ./server -run 'VulnhubSubmitRetry|VulnhubFailedSubmissionRetryable' -count=1` PASS。
+
+### 15.18 自动重试补强 2：WAF HTML 403 不误判 + WAF 多轮后台重试（v0.3.43-vulnhub.18）
+
+- **根因**：`vulnhub.IsProjectDenied(err)` 对任意 403 返回 true，导致 `upload_evidence` 的 SafeLine HTML 403 被 `handlePrePushError` 标为 `ARTEX_PROJECT_DENIED`；`vulnhubSubmitRetryable` 将其视为永久权限错误，不重试（实测 v17 后台只试 1 次、约 1s 即结束）。
+- **修复**：`handlePrePushError` / `handlePushError` 在 403 分支判断前用 `vulnhubErrorLooksLikeHTMLChallenge(err)`：挑战页 → `LastErrorCode=VULNHUB_UPSTREAM_ERROR`（Receipt 仍存 status/code/HTML），返回 502，不记为项目拒绝；真实 `ARTEX_PROJECT_DENIED`（JSON/非 HTML）仍 403 永久失败。`vulnhubSubmitRetryable` 也在非重试 code 白名单之前检查 `se.Err` 的 HTML 特征，兼容历史误标数据。
+- **后台轮次**：`vulnhubFailedRetryRounds` 普通可重试失败每 submission 每进程 1 轮；WAF/HTML 挑战允许最多 **3 轮**（每 60s 一轮）；仍受剩余总预算（Attempts>0 → 总 6 次；Attempts=0 → 每轮 3 次）和任务绑定/当前授权/halt 约束；成功清理轮次。
+- **实测（v17）**：18:36:27/29 后台自动重试 finding 666/663，但由于误标 `ARTEX_PROJECT_DENIED` 仅 1 次且立即结束；finding 669 attempts 已到 7（v16 一轮 3 次 + 之前 4 次），超总预算，不再自动重试（可手动重新提交）。
+- **测试**：新增“被误标为 ARTEX_PROJECT_DENIED 的 HTML 403 仍可重试”用例；`go test ./server -run 'VulnhubSubmitRetry|VulnhubFailedSubmissionRetryable' -count=1` PASS；`go build ./...`；`tsc` 0；i18n 14/14；Next build 0。

@@ -76,6 +76,13 @@ func vulnhubSubmitRetryable(err error) bool {
 		if se.Halted {
 			return false
 		}
+		// A WAF challenge can surface as HTTP 403 with an HTML body and get
+		// labelled ARTEX_PROJECT_DENIED by the generic 403 branch. Detect the
+		// challenge page from the underlying error before the non-retryable
+		// code allowlist so it is still retried.
+		if se.Err != nil && vulnhubErrorLooksLikeHTMLChallenge(se.Err) {
+			return true
+		}
 		// Permanent / local outcomes: retrying cannot help.
 		switch se.Code {
 		case "LOCAL_GATE_FAILED", "FINDING_NOT_SUBMITTABLE", "FINDING_NOT_FOUND",
@@ -296,13 +303,23 @@ func (s *Server) retryFailedVulnhubSubmissions(ctx context.Context) {
 		if !vulnhubFailedSubmissionRetryable(sub) {
 			continue
 		}
-		if _, used := vulnhubFailedRetryRounds.Load(sub.ID); used {
-			// One background round (up to 3 more attempts) per submission per
-			// process is enough; this bounds pre-Attempts failures such as
-			// evidence-upload WAF rejections.
+		// Usually one background round is enough; WAF/SafeLine HTML challenges
+		// can linger for a while, so allow up to 3 spaced rounds for those.
+		text := strings.ToLower(sub.LastError + " " + string(sub.Receipt))
+		maxRounds := 1
+		if strings.Contains(text, "<!doctype html") || strings.Contains(text, "<html") || strings.Contains(text, "safeline") || strings.Contains(text, "access too fast") {
+			maxRounds = 3
+		}
+		rounds := 0
+		if prev, ok := vulnhubFailedRetryRounds.Load(sub.ID); ok {
+			if n, ok := prev.(int); ok {
+				rounds = n
+			}
+		}
+		if rounds >= maxRounds {
 			continue
 		}
-		vulnhubFailedRetryRounds.Store(sub.ID, 1)
+		vulnhubFailedRetryRounds.Store(sub.ID, rounds+1)
 		projectID := s.vulnhubTaskProjectForFinding(ctx, sub.FindingID)
 		if projectID == "" {
 			continue

@@ -34,6 +34,12 @@ func TestVulnhubSubmitRetryable(t *testing.T) {
 	}) {
 		t.Fatal("WAF HTML 403 challenge must be retryable")
 	}
+	if !vulnhubSubmitRetryable(&vulnhubSubmitError{
+		Status: http.StatusForbidden, Code: "ARTEX_PROJECT_DENIED",
+		Err: &vulnhub.APIError{Status: http.StatusForbidden, Message: "<!DOCTYPE html><html>challenge</html>"},
+	}) {
+		t.Fatal("WAF HTML 403 mislabelled as project denied must still be retryable")
+	}
 	if vulnhubSubmitRetryable(&vulnhubSubmitError{Status: 422, Code: "LOCAL_GATE_FAILED"}) {
 		t.Fatal("local gate failure must not be retried")
 	}
