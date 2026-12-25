@@ -46,6 +46,64 @@ AI 自主渗透测试系统（Go 后端 + Next.js 前端）
 - **部署基线**：独立 PostgreSQL + `data/`；8787/8788 仅回环/内网 + TLS 反代；Yakit MCP（11432）仅内网；推荐 Linux + Docker 沙箱。拓扑、配置、备份/升级/回滚与验收清单见 [docs/VULNHUB-DEPLOYMENT.md](docs/VULNHUB-DEPLOYMENT.md)。
 - **许可与合规**：AGPL-3.0。修改版通过网络提供服务须按 §13 显著提供对应源码；当前 UI 无内建源码链接，部署侧须在用户入口补齐（模板/清单见 [docs/VULNHUB-COMPLIANCE.md](docs/VULNHUB-COMPLIANCE.md) 与 [NOTICE-VULNHUB.md](NOTICE-VULNHUB.md)）。**仅限授权测试**；真实线上测试、生产或商业/闭源使用前请法务确认并视需要取得上游商业许可（本说明不构成法律意见）。
 
+## 生态拓扑与系统架构（2026-12-24 增补）
+
+> 全生态组件拓扑（官方图标版）：六系统组件级关系 + 跨域五通道。Mermaid 源稿与绘图脚本见 TSF 工作区 `全生态组件拓扑与系统架构图.md` / `draw_component_topology.py`。
+
+### 全生态组件拓扑
+
+![全生态组件拓扑图](docs/architecture/ecosystem-topology.png)
+
+### ARTEX 系统架构
+
+```mermaid
+flowchart TB
+  USER2["操作员浏览器"]
+  subgraph BIN["artex 单二进制 · Go 1.26 · go:embed"]
+    SRV2["server · net/http :8787<br/>JWT / SSE / Manager 生命周期<br/>vulnhub 端点 24+ 路由"]
+    FE["web · Next.js 16 + React 19<br/>静态导出内嵌（控制台）"]
+    subgraph AG["agent · norma SDK"]
+      PLAN["planner 意图派发<br/>跨唤醒 todolist"]
+      WORK["workers 领意图执行<br/>ToolSet / 彼此过程可检索"]
+      MAIN["mainagent + sidequestion<br/>检查点旁路提问"]
+    end
+    GUARD2["guard · RoE 硬守卫<br/>preToolUse 拦截 + 审计日志"]
+    INTC["intercept · 人在环路<br/>规则 / LLM 评审审批"]
+    TRAF["traffic · MITM :8788<br/>CA / 归因 / 请求记录"]
+    EVI["evidence · 独立证据库"]
+    ENR["enrich · DNS/HTTP 资产补全"]
+    SDK2["client/vulnhub SDK<br/>10 要素门禁 / externalId 幂等<br/>心跳 60s / 自动重试 ≤6"]
+    LLM2X["llmhttp / llmpool / llmrec<br/>故障切换 / 健康策略 / 录制"]
+    MCP2X["mcphttp · 远程 MCP 客户端"]
+    NOT2["notify · IM/邮件推送"]
+    REP2["report · 探索图 MD 报告"]
+    UPD["selfupdate（受管构建禁用）"]
+  end
+  GW["artex-gateway<br/>TUN / gvisor netstack 透明网关"]
+  SBX["Docker 沙箱<br/>docker-socket-proxy 最小权限"]
+  PG3[("PostgreSQL 双图<br/>全局资产图 + 每任务探索图<br/>vulnhub_submissions/events")]
+  VH4["峰巢中台<br/>服务密钥 vh_at_* · x-api-token"]
+  TGT2["授权目标（RoE）"]
+  LLM3["LLM providers"]
+  YK4["Yakit MCP（内网）"]
+  USER2 --> FE --> SRV2
+  SRV2 --> AG
+  PLAN --> WORK
+  WORK --> GUARD2 --> INTC
+  WORK --> TRAF --> EVI
+  WORK --> ENR
+  WORK --> SBX
+  SRV2 --> SDK2 -->|"提交/心跳/复测/工单"| VH4
+  AG --> LLM2X --> LLM3
+  MCP2X --> YK4
+  SRV2 --> PG3
+  AG --> PG3
+  TRAF -->|"授权渗透"| TGT2
+  GW --> TGT2
+  SRV2 --> NOT2
+  SRV2 --> REP2
+```
+
 ## 截图预览
 
 > 完整交互见[在线 Demo](https://artex-demo-ruoji6.vercel.app/)。
