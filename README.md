@@ -18,7 +18,8 @@ AI 自主渗透测试系统（Go 单体后端 + 内嵌 Next.js 控制台）· �
 > 2. **上游声明冲突从严**：上游 README 的「仅限个人学习/本地验证」比本项目「仅限授权测试」更严格，二者冲突以**更严格者**为准。
 > 3. **AGPL-3.0 §13**：修改版通过网络提供服务须向使用者显著提供对应源码。当前 UI 无内建源码链接，**部署侧必须在用户入口补齐**（模板见 [docs/VULNHUB-COMPLIANCE.md](docs/VULNHUB-COMPLIANCE.md) 与 [NOTICE-VULNHUB.md](NOTICE-VULNHUB.md)）。
 > 4. **上游同步已终止（2026-12-26 决策）**：本仓不再从上游 ARTEX 拉取/同步（upstream remote 已移除、无自动同步任务）。上游 v0.3.43 基线存档仅供合规溯源/对拍；上游修复如需引入须**显式决策**后人工 cherry-pick。归属与修改声明见 NOTICE-VULNHUB.md。
-> 5. **商标**：ARTEX 名称与标志归属上游；本修改版标识与归属见 NOTICE-VULNHUB.md。
+> 5. **分支收敛（2026-12-26）**：唯一根分支 **`main`** = 二开 v0.3.43-vulnhub.19 版本；原 `fengchao/main`、`fix/*` 及其 worktree 已删除。后续开发直接提交 `main`。
+> 6. **商标**：ARTEX 名称与标志归属上游；本修改版标识与归属见 NOTICE-VULNHUB.md。
 
 ## 1. 定位与边界
 
