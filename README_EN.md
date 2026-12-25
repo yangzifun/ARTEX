@@ -4,6 +4,8 @@
 
 AI Autonomous Penetration Testing System (Go Backend + Next.js Frontend)
 
+> **Stale mirror**: this English README reflects the upstream era (pre-VulnHub fork). The authoritative, current documentation is the Chinese [README.md](README.md) — v0.3.43-vulnhub.19: managed builds, VulnHub service-key client subset, explicit egress proxy, WAF-challenge classification, heartbeat observability, and **upstream sync terminated (2026-12-26)**. Do not rely on this file for deployment or compliance.
+
 [简体中文](README.md) | **English**
 
 <p>
