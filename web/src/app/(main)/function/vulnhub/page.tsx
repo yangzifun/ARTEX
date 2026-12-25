@@ -29,7 +29,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { localizedError } from "@/i18n/errors";
+import { isVulnhubProjectAuthCode, localizedError } from "@/i18n/errors";
 import { useLiveTranslation } from "@/i18n/use-live-translation";
 import { api } from "@/lib/api";
 import type { Finding, Severity, VulnhubStatus, VulnhubSubmission } from "@/lib/types";
@@ -83,6 +83,14 @@ function submissionTime(sub: VulnhubSubmission): number {
 
 function findingIsMissing(sub: VulnhubSubmission): boolean {
   return !(sub.finding_name ?? "").trim() && (!sub.finding_severity || !sub.finding_severity.trim());
+}
+
+/** Bulk-async job results are written back into submissions with a receipt marker. */
+function bulkJobId(sub: VulnhubSubmission): string {
+  const receipt = sub.receipt;
+  if (!receipt || typeof receipt !== "object") return "";
+  const value = (receipt as Record<string, unknown>).bulk_job_id;
+  return typeof value === "string" ? value.trim() : "";
 }
 
 function synthFinding(sub: VulnhubSubmission): Finding {
@@ -442,6 +450,7 @@ export default function VulnhubSyncPage() {
                       {submitted.map((sub) => {
                         const severity = normalizeSeverity(sub.finding_severity);
                         const submittedAt = formatTimestamp(sub.submitted_at ?? sub.updated_at, locale);
+                        const bulkJob = bulkJobId(sub);
                         return (
                           <TableRow key={sub.id}>
                             <TableCell className="max-w-[22rem] pl-4 lg:pl-6">
@@ -454,7 +463,18 @@ export default function VulnhubSyncPage() {
                                   <span className="truncate">{findingLabel(sub)}</span>
                                   <ArrowUpRightIcon className="size-3 shrink-0" aria-hidden="true" />
                                 </Link>
-                                <span className="text-muted-foreground text-xs tabular-nums">#{sub.finding_id}</span>
+                                <span className="flex flex-wrap items-center gap-1.5 text-muted-foreground text-xs tabular-nums">
+                                  #{sub.finding_id}
+                                  {bulkJob ? (
+                                    <Badge
+                                      variant="outline"
+                                      className="font-normal text-[10px]"
+                                      title={t("vulnhubSync.bulkBadgeTitle", { jobId: bulkJob })}
+                                    >
+                                      {t("vulnhubSync.bulkBadge")}
+                                    </Badge>
+                                  ) : null}
+                                </span>
                                 {findingIsMissing(sub) ? (
                                   <span className="text-amber-700 text-xs dark:text-amber-400">
                                     {t("vulnhubSync.findingMissing", { id: sub.finding_id })}
@@ -614,6 +634,11 @@ export default function VulnhubSyncPage() {
                                       title={errorMessage}
                                     >
                                       {errorMessage}
+                                    </span>
+                                  ) : null}
+                                  {isVulnhubProjectAuthCode(errorCode) ? (
+                                    <span className="break-words text-muted-foreground text-xs leading-relaxed">
+                                      {t("error.vulnhubProjectAuthGuidance")}
                                     </span>
                                   ) : null}
                                 </div>

@@ -5,15 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 )
-
-// MaxSignedEvidenceURLs is the platform's per-request batch cap for
-// POST /evidences/signed-url (paths + evidenceIds combined).
-const MaxSignedEvidenceURLs = 200
 
 // EvidenceDetail is the evidence view returned by the platform's evidence
 // endpoints. It mirrors evidenceView (evidences.view.ts): the raw kind plus
@@ -72,44 +67,9 @@ type ListEvidencesFilter struct {
 	Q        string
 }
 
-// SignedEvidenceURLInput is the POST /evidences/signed-url body. Paths and
-// EvidenceIDs may be supplied separately or together (combined cap 200).
-type SignedEvidenceURLInput struct {
-	Paths       []string `json:"paths,omitempty"`
-	EvidenceIDs []string `json:"evidenceIds,omitempty"`
-}
-
-// SignedEvidenceURL is one signed file item returned by the platform.
-type SignedEvidenceURL struct {
-	Path        string `json:"path"`
-	URL         string `json:"url"`
-	RelativeURL string `json:"relativeUrl,omitempty"`
-	ExpiresAt   string `json:"expiresAt"`
-	EvidenceID  string `json:"evidenceId,omitempty"`
-}
-
-// SignedEvidenceURLResult is the platform response envelope for signed URLs.
-type SignedEvidenceURLResult struct {
-	Items []SignedEvidenceURL `json:"items"`
-}
-
-// AttachEvidenceInput is the body for attaching an existing evidence item to a
-// vulnerability (POST /vulns/:id/evidences) or attack chain
-// (POST /chains/:id/evidences). SortOrder is only sent for vulnerabilities.
-type AttachEvidenceInput struct {
-	EvidenceID string `json:"evidenceId"`
-	SortOrder  *int   `json:"sortOrder,omitempty"`
-}
-
-// UpdateEvidenceInput is the PATCH /evidences/:id body. Only the caption can
-// be changed; the file itself is immutable.
-type UpdateEvidenceInput struct {
-	Caption *string `json:"caption,omitempty"`
-}
-
 // EvidenceTarget is the minimal project-ownership projection of a vuln or
 // chain. Evidence is project-scoped, so callers resolve the target's project
-// before listing or attaching evidence.
+// before listing evidence.
 type EvidenceTarget struct {
 	ID        string `json:"id"`
 	ProjectID string `json:"projectId"`
@@ -181,78 +141,10 @@ func (c *Client) ListVulnEvidences(ctx context.Context, vulnID string) (*Evidenc
 	return &out, nil
 }
 
-// SignedEvidenceURLs exchanges evidence paths / ids for short-lived signed
-// download URLs (POST /evidences/signed-url). Unknown paths and ids are
-// ignored by the platform; callers can still match items by path/evidenceId.
-func (c *Client) SignedEvidenceURLs(ctx context.Context, in SignedEvidenceURLInput) (*SignedEvidenceURLResult, error) {
-	total := len(in.Paths) + len(in.EvidenceIDs)
-	if total == 0 {
-		return nil, errors.New("vulnhub: paths or evidenceIds is required")
-	}
-	if total > MaxSignedEvidenceURLs {
-		return nil, fmt.Errorf("vulnhub: paths and evidenceIds combined must not exceed %d", MaxSignedEvidenceURLs)
-	}
-	var out SignedEvidenceURLResult
-	if err := c.writeJSON(ctx, http.MethodPost, "/evidences/signed-url", in, &out, true); err != nil {
-		return nil, err
-	}
-	if out.Items == nil {
-		out.Items = []SignedEvidenceURL{}
-	}
-	return &out, nil
-}
-
-// AttachEvidence links an existing evidence item to a vulnerability or chain
-// and returns the platform's raw response. Vuln attach responds with the
-// evidence view (plus vulnId/sortOrder/linked); chain attach responds with the
-// updated chain detail. Both are idempotent upserts, so the call is retried on
-// transient failures.
-func (c *Client) AttachEvidence(ctx context.Context, targetType, targetID string, in AttachEvidenceInput) (json.RawMessage, error) {
-	tt := strings.ToLower(strings.TrimSpace(targetType))
-	tid := strings.TrimSpace(targetID)
-	eid := strings.TrimSpace(in.EvidenceID)
-	if tid == "" {
-		return nil, errors.New("vulnhub: targetId is required")
-	}
-	if eid == "" {
-		return nil, errors.New("vulnhub: evidenceId is required")
-	}
-	var path string
-	body := AttachEvidenceInput{EvidenceID: eid}
-	switch tt {
-	case "vuln":
-		path = vulnPath(tid, "/evidences")
-		body.SortOrder = in.SortOrder
-	case "chain":
-		path = "/chains/" + url.PathEscape(tid) + "/evidences"
-	default:
-		return nil, fmt.Errorf("vulnhub: targetType must be vuln or chain")
-	}
-	var out json.RawMessage
-	if err := c.writeJSON(ctx, http.MethodPost, path, body, &out, true); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-// UpdateEvidence changes an evidence item's caption
-// (PATCH /evidences/:id). File content, filename and kind are immutable.
-func (c *Client) UpdateEvidence(ctx context.Context, evidenceID string, in UpdateEvidenceInput) (*EvidenceDetail, error) {
-	id := strings.TrimSpace(evidenceID)
-	if id == "" {
-		return nil, errors.New("vulnhub: evidenceId is required")
-	}
-	var out EvidenceDetail
-	if err := c.writeJSON(ctx, http.MethodPatch, evidencePath(id, ""), in, &out, true); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
 // GetEvidenceTarget resolves the owning project of a vulnerability or chain
 // (GET /vulns/:id or GET /chains/:id). It uses a distinct method name from the
 // chain SDK surface (GetChain/ChainDetail) so both can coexist; callers use it
-// to enforce the local project allowlist before evidence list/attach calls.
+// to enforce the local project allowlist before evidence list calls.
 func (c *Client) GetEvidenceTarget(ctx context.Context, targetType, targetID string) (*EvidenceTarget, error) {
 	tt := strings.ToLower(strings.TrimSpace(targetType))
 	tid := strings.TrimSpace(targetID)

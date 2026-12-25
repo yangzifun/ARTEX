@@ -29,6 +29,10 @@ type FindingView struct {
 	Traffic     []TrafficView
 	Screenshots []Screenshot
 	Warnings    []string
+	// CvssScore / TypeDetails are optional platform passthrough fields
+	// (v19, P2-5); the server may fill them from the submission request.
+	CvssScore   *float64
+	TypeDetails map[string]any
 }
 
 // AssetView is one ARTEX asset anchored to the finding.
@@ -235,6 +239,7 @@ func BuildVulnSubmission(view FindingView, opts SubmissionOptions) SubmissionBui
 		Reproduction: repro, Remediation: remediation, POC: poc,
 		AccessProof: accessProof, TestCases: cases,
 		ExternalID: view.externalID(opts),
+		CvssScore: view.CvssScore, TypeDetails: view.TypeDetails,
 	}
 	if !view.CreatedAt.IsZero() {
 		payload.DiscoveredAt = view.CreatedAt.UTC().Format(time.RFC3339)
@@ -246,6 +251,7 @@ func BuildVulnSubmission(view FindingView, opts SubmissionOptions) SubmissionBui
 		Remediation: payload.Remediation, Impact: payload.Impact, POC: payload.POC,
 		AccessProof: payload.AccessProof, VulnType: payload.VulnType,
 		TestCases: payload.TestCases, EvidenceCount: PlannedEvidenceCount(view),
+		TypeDetails: payload.TypeDetails, CvssScore: payload.CvssScore,
 	}
 	gate := EvaluateGate(gateIn)
 	// A plannable proof upload satisfies the "证据≥1" element locally; the real

@@ -185,7 +185,7 @@ func TestVulnhubSettingsGetShapeAndMasking(t *testing.T) {
 		"ok", "configured", "config_path", "base_url", "api_key_set", "api_key_hint",
 		"project_ids", "default_project_id", "instance_id", "auto_submit",
 		"block_new_in_retest", "bulk_async", "scope_guard", "timeout_seconds",
-		"env_overrides", "auth_header_set",
+		"env_overrides", "auth_header_set", "proxy",
 	}
 	for _, k := range expected {
 		if _, ok := m[k]; !ok {
@@ -276,7 +276,8 @@ func TestVulnhubSettingsGetMissingConfigDefaults(t *testing.T) {
 	if view.EnvOverrides == nil || len(view.EnvOverrides) != 0 {
 		t.Fatalf("env_overrides = %#v, want non-nil empty slice", view.EnvOverrides)
 	}
-	if view.AutoSubmit || !view.BlockNewInRetest || view.BulkAsync || view.ScopeGuard {
+	// v19 (P2-4): missing-config default blockNewInRetest=false.
+	if view.AutoSubmit || view.BlockNewInRetest || view.BulkAsync || view.ScopeGuard {
 		t.Fatalf("default booleans = %+v", view)
 	}
 	if view.TimeoutSeconds != 30 || view.AuthHeaderSet || view.ConfigError != "" {
@@ -373,7 +374,8 @@ func TestVulnhubSettingsGetInvalidEffectiveConfig(t *testing.T) {
 	if view.ProjectIDs == nil || view.EnvOverrides == nil {
 		t.Fatalf("arrays must not be null: %+v", view)
 	}
-	if !view.BlockNewInRetest || view.TimeoutSeconds != 30 || view.InstanceID != "default" {
+	// v19 (P2-4): fallback default blockNewInRetest=false (platform D26).
+	if view.BlockNewInRetest || view.TimeoutSeconds != 30 || view.InstanceID != "default" {
 		t.Fatalf("fallback defaults = %+v", view)
 	}
 	if rec.Body.Len() == 0 || strings.Contains(rec.Body.String(), settingsTestOldKey) {

@@ -33,7 +33,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
-import { localizedError } from "@/i18n/errors";
+import { isVulnhubProjectAuthCode, localizedError } from "@/i18n/errors";
 import { useLiveTranslation } from "@/i18n/use-live-translation";
 import { api } from "@/lib/api";
 import type {
@@ -64,6 +64,7 @@ type BusyAction = "save" | "restart" | null;
 interface VulnhubFormState {
   baseUrl: string;
   apiKey: string;
+  proxy: string;
   instanceId: string;
   projectIds: string[];
   defaultProjectId: string;
@@ -81,11 +82,13 @@ type TestOutcome =
 const EMPTY_FORM: VulnhubFormState = {
   baseUrl: "",
   apiKey: "",
+  proxy: "",
   instanceId: "",
   projectIds: [],
   defaultProjectId: "",
   autoSubmit: false,
-  blockNewInRetest: true,
+  // Platform D26 relaxed new findings during retest: default is allow (false).
+  blockNewInRetest: false,
   bulkAsync: false,
   scopeGuard: false,
   timeoutSeconds: "30",
@@ -114,11 +117,13 @@ function formFromSettings(settings: VulnhubSettings): VulnhubFormState {
     baseUrl: baseUrlForDisplay(settings.base_url ?? ""),
     // The key is write-only: never hydrate it back into the field.
     apiKey: "",
+    // Masked display string (credentials stripped); "" means direct connection.
+    proxy: settings.proxy || "",
     instanceId: settings.instance_id ?? "",
     projectIds,
     defaultProjectId,
     autoSubmit: Boolean(settings.auto_submit),
-    blockNewInRetest: settings.block_new_in_retest !== false,
+    blockNewInRetest: settings.block_new_in_retest === true,
     bulkAsync: Boolean(settings.bulk_async),
     scopeGuard: Boolean(settings.scope_guard),
     timeoutSeconds: String(settings.timeout_seconds > 0 ? settings.timeout_seconds : 30),
@@ -129,11 +134,12 @@ function sameForm(a: VulnhubFormState, b: VulnhubFormState): boolean {
   return (
     a.baseUrl.trim() === b.baseUrl.trim() &&
     a.apiKey.trim() === b.apiKey.trim() &&
+    a.proxy.trim() === b.proxy.trim() &&
     a.instanceId.trim() === b.instanceId.trim()
   );
 }
 
-function buildPayload(form: VulnhubFormState, restart: boolean): VulnhubSettingsUpdate {
+function buildPayload(form: VulnhubFormState, restart: boolean, savedProxy: string): VulnhubSettingsUpdate {
   // Project authorization, default submission and behavior switches now live
   // on the 峰巢同步 page; connection save must omit them so an already-open
   // settings tab cannot overwrite newer sync-page values.
@@ -145,6 +151,10 @@ function buildPayload(form: VulnhubFormState, restart: boolean): VulnhubSettings
   const apiKey = form.apiKey.trim();
   // Blank means "keep the saved key"; only send a value while rotating.
   if (apiKey) payload.api_key = apiKey;
+  // The saved proxy is masked (credentials stripped), so only send it when the
+  // operator edited it; "" clears the proxy back to a direct connection.
+  const proxy = form.proxy.trim();
+  if (proxy !== savedProxy.trim()) payload.proxy = proxy;
   return payload;
 }
 
@@ -181,6 +191,34 @@ function actorLabel(actor: VulnhubActor | undefined): string {
   const userId = (actor.userId ?? "").trim();
   if (name && username && name !== username) return `${name} · @${username}`;
   return name || username || userId || (actor.type ?? "").trim();
+}
+
+/** mm:ss when a minute or more remains, otherwise Xs. */
+function formatCountdown(totalSeconds: number): string {
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return minutes > 0 ? `${minutes}:${String(seconds).padStart(2, "0")}` : `${seconds}s`;
+}
+
+/**
+ * Self-ticking countdown to the next heartbeat attempt. Kept as its own
+ * component so the 1s interval does not re-render the whole settings card.
+ */
+function RetryCountdown({ nextAttemptMs }: { nextAttemptMs: number }) {
+  const { t } = useLiveTranslation();
+  const [now, setNow] = React.useState(() => Date.now());
+  React.useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const remainingSeconds = Math.max(0, Math.ceil((nextAttemptMs - now) / 1_000));
+  return (
+    <span className="inline-flex items-center gap-1 text-muted-foreground text-xs tabular-nums">
+      <Clock3Icon className="size-3" aria-hidden="true" />
+      {t("settings.vulnhub.status.nextRetry")}:{" "}
+      {remainingSeconds > 0 ? formatCountdown(remainingSeconds) : t("settings.vulnhub.status.retryDue")}
+    </span>
+  );
 }
 
 function SectionHeading({
@@ -230,6 +268,7 @@ export function VulnHubCard() {
   const [testing, setTesting] = React.useState(false);
   const [testOutcome, setTestOutcome] = React.useState<TestOutcome | null>(null);
   const [clearingHalt, setClearingHalt] = React.useState(false);
+  const [retryingHeartbeat, setRetryingHeartbeat] = React.useState(false);
 
   const busy = saving !== null || restarting;
   const canEdit = loaded && !busy;
@@ -324,6 +363,13 @@ export function VulnHubCard() {
   const attemptMs = parseServerTime(heartbeat?.last_attempt_at);
   const errorAtMs = parseServerTime(heartbeat?.last_error_at);
   const lastError = (heartbeat?.last_error ?? "").trim();
+  // WAF challenge is a transport-class failure: the backend retries it with
+  // backoff capped at 2 minutes and never halts on it. Older servers may only
+  // embed the marker in last_error.
+  const failureClass =
+    (heartbeat?.failure_class ?? "").trim() || (lastError.includes("VULNHUB_WAF_CHALLENGE") ? "challenge" : "");
+  const nextAttemptMs = parseServerTime(heartbeat?.next_attempt_at);
+  const effectiveProxy = (status?.proxy ?? settings?.proxy ?? "").trim();
 
   let linkState: LinkState | null = null;
   if (status && configured) {
@@ -351,6 +397,18 @@ export function VulnHubCard() {
     linkHint = t("settings.vulnhub.status.link.offlineHint");
   } else if (linkState === "waiting") {
     linkHint = t("settings.vulnhub.status.link.waitingHint");
+  }
+
+  let failureClassLabel = failureClass;
+  let failureBadgeClass = "border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300";
+  if (failureClass === "challenge") {
+    failureClassLabel = t("settings.vulnhub.status.failureClass.challenge");
+    failureBadgeClass = "border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-300";
+  } else if (failureClass === "transport") {
+    failureClassLabel = t("settings.vulnhub.status.failureClass.transport");
+  } else if (failureClass === "auth") {
+    failureClassLabel = t("settings.vulnhub.status.failureClass.auth");
+    failureBadgeClass = "border-destructive/40 bg-destructive/10 text-destructive";
   }
 
   const lastSuccessLabel = successMs !== null ? formatTimestamp(successMs, locale) : t("settings.vulnhub.status.never");
@@ -452,6 +510,17 @@ export function VulnHubCard() {
     }
     if (!form.apiKey.trim() && !settings?.api_key_set) return t("settings.vulnhub.validation.apiKeyRequired");
     if (form.instanceId.trim().length > 200) return t("settings.vulnhub.validation.instanceIdTooLong");
+    const proxy = form.proxy.trim();
+    if (proxy) {
+      try {
+        const parsed = new URL(proxy);
+        if (!["http:", "https:", "socks5:", "socks5h:"].includes(parsed.protocol) || !parsed.hostname) {
+          return t("settings.vulnhub.validation.proxyInvalid");
+        }
+      } catch {
+        return t("settings.vulnhub.validation.proxyInvalid");
+      }
+    }
     return null;
   };
 
@@ -510,7 +579,7 @@ export function VulnHubCard() {
     setSaving(restart ? "restart" : "save");
     setRestartWarning(false);
     try {
-      const result = await api.saveVulnhubSettings(buildPayload(form, restart));
+      const result = await api.saveVulnhubSettings(buildPayload(form, restart, settings?.proxy ?? ""));
       const nextSettings = result.settings ?? (await api.vulnhubSettings());
       applySettings(nextSettings);
       setRestartRequired(Boolean(result.restart_required));
@@ -597,6 +666,29 @@ export function VulnHubCard() {
       toast.error(liveT("settings.vulnhub.status.haltClearFailed", { message: localizedError(e, liveT) }));
     } finally {
       setClearingHalt(false);
+    }
+  };
+
+  const retryHeartbeat = async () => {
+    if (retryingHeartbeat || busy) return;
+    setRetryingHeartbeat(true);
+    try {
+      const result = await api.retryVulnhubHeartbeat();
+      if (result?.heartbeat) {
+        setStatus((prev) => (prev ? { ...prev, heartbeat: result.heartbeat } : prev));
+      }
+      toast.success(liveT("settings.vulnhub.status.retrySuccess"));
+      try {
+        setStatus(await api.vulnhubStatus());
+        setStatusError(null);
+      } catch {
+        // The retry response already carried a fresh heartbeat snapshot.
+      }
+    } catch (e) {
+      // 409 VULNHUB_HEARTBEAT_NOT_RUNNING surfaces the backend error text.
+      toast.error(localizedError(e, liveT));
+    } finally {
+      setRetryingHeartbeat(false);
     }
   };
 
@@ -721,6 +813,14 @@ export function VulnHubCard() {
                         {t("settings.vulnhub.status.link.waiting")}
                       </Badge>
                     ) : null}
+                    {configured && failureClass ? (
+                      <Badge
+                        variant="outline"
+                        className={cn("font-normal text-[11px]", failureBadgeClass)}
+                      >
+                        {failureClassLabel}
+                      </Badge>
+                    ) : null}
                   </div>
                   {linkHint ? <p className="text-muted-foreground text-xs leading-relaxed">{linkHint}</p> : null}
                 </div>
@@ -785,6 +885,17 @@ export function VulnHubCard() {
                       {lastAttemptLabel}
                     </dd>
                   </div>
+                  <div className="min-w-0">
+                    <dt className="text-[11px] text-muted-foreground uppercase tracking-wide">
+                      {t("settings.vulnhub.status.proxy")}
+                    </dt>
+                    <dd
+                      className="mt-0.5 truncate font-medium font-mono text-xs"
+                      title={effectiveProxy || t("settings.vulnhub.status.proxyDirect")}
+                    >
+                      {effectiveProxy || t("settings.vulnhub.status.proxyDirect")}
+                    </dd>
+                  </div>
                 </dl>
 
                 {linkState === "offline" && lastError ? (
@@ -795,6 +906,44 @@ export function VulnHubCard() {
                       {errorAtMs !== null ? ` · ${formatTimestamp(errorAtMs, locale)}` : ""}
                     </span>
                   </p>
+                ) : null}
+
+                {linkState === "offline" ? (
+                  <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                    {nextAttemptMs !== null && nextAttemptMs > Date.now() ? (
+                      <RetryCountdown nextAttemptMs={nextAttemptMs} />
+                    ) : null}
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      onClick={() => void retryHeartbeat()}
+                      disabled={retryingHeartbeat || busy}
+                    >
+                      {retryingHeartbeat ? <Loader2Icon className="animate-spin" /> : <RotateCcwIcon />}
+                      {t("settings.vulnhub.status.retryNow")}
+                    </Button>
+                  </div>
+                ) : null}
+
+                {failureClass === "challenge" ? (
+                  <Alert className="mt-4 border-amber-500/40 bg-amber-500/10 text-amber-900 dark:text-amber-100 [&>svg]:text-amber-600 dark:[&>svg]:text-amber-300">
+                    <TriangleAlertIcon />
+                    <AlertTitle>{t("settings.vulnhub.status.wafTitle")}</AlertTitle>
+                    <AlertDescription className="space-y-2 text-amber-900/80 dark:text-amber-100/80">
+                      <p>{t("settings.vulnhub.status.wafBody")}</p>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => void retryHeartbeat()}
+                        disabled={retryingHeartbeat || busy}
+                      >
+                        {retryingHeartbeat ? <Loader2Icon className="animate-spin" /> : <RotateCcwIcon />}
+                        {t("settings.vulnhub.status.retryNow")}
+                      </Button>
+                    </AlertDescription>
+                  </Alert>
                 ) : null}
 
                 <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 border-t pt-2.5 text-[11px] text-muted-foreground">
@@ -844,6 +993,9 @@ export function VulnHubCard() {
                 <AlertTitle>{t("settings.vulnhub.status.haltTitle")}</AlertTitle>
                 <AlertDescription className="space-y-2">
                   <p className="break-all">{haltMessage}</p>
+                  {isVulnhubProjectAuthCode(haltCode) ? (
+                    <p className="leading-relaxed">{t("error.vulnhubProjectAuthGuidance")}</p>
+                  ) : null}
                   <div className="flex flex-wrap items-center gap-2">
                     {haltCode ? (
                       <Badge variant="destructive" className="font-mono text-[11px]">
@@ -1015,6 +1167,24 @@ export function VulnHubCard() {
                   />
                   <FieldDescription id="vulnhub-instance-id-help">
                     {t("settings.vulnhub.connection.instanceIdHelp")}
+                  </FieldDescription>
+                </Field>
+
+                <Field>
+                  <FieldLabel htmlFor="vulnhub-proxy">{t("settings.vulnhub.connection.proxy")}</FieldLabel>
+                  <Input
+                    id="vulnhub-proxy"
+                    inputMode="url"
+                    autoComplete="off"
+                    spellCheck={false}
+                    value={form.proxy}
+                    onChange={(event) => setForm((prev) => ({ ...prev, proxy: event.target.value }))}
+                    placeholder={t("settings.vulnhub.connection.proxyPlaceholder")}
+                    disabled={!canEdit}
+                    aria-describedby="vulnhub-proxy-help"
+                  />
+                  <FieldDescription id="vulnhub-proxy-help">
+                    {t("settings.vulnhub.connection.proxyHelp")}
                   </FieldDescription>
                 </Field>
               </FieldGroup>

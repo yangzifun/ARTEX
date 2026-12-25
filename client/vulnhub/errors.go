@@ -79,13 +79,24 @@ func IsRevoked(err error) bool {
 	if !errors.As(err, &ae) {
 		return false
 	}
+	// A WAF challenge can arrive with a 401/403 status; it is a transport
+	// failure, never a credential verdict (v19, P1-2).
+	if strings.EqualFold(ae.Code, CodeWAFChallenge) {
+		return false
+	}
 	return ae.Status == http.StatusUnauthorized || strings.EqualFold(ae.Code, "ARTEX_KEY_REVOKED")
 }
 
 // IsProjectDenied reports an API key that is not granted the target project.
 func IsProjectDenied(err error) bool {
 	var ae *APIError
-	return errors.As(err, &ae) && (ae.Status == http.StatusForbidden || strings.EqualFold(ae.Code, "ARTEX_PROJECT_DENIED"))
+	if !errors.As(err, &ae) {
+		return false
+	}
+	if strings.EqualFold(ae.Code, CodeWAFChallenge) {
+		return false
+	}
+	return ae.Status == http.StatusForbidden || strings.EqualFold(ae.Code, "ARTEX_PROJECT_DENIED")
 }
 
 // IsTicketCallbackRequired reports the active-ticket guard. Callers must go

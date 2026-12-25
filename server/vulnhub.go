@@ -33,7 +33,6 @@ type vulnhubAPI interface {
 	GetProject(ctx context.Context, projectID string) (*vulnhub.Project, error)
 	UploadEvidence(ctx context.Context, projectID string, in vulnhub.EvidenceUpload, opts ...vulnhub.CallOption) (*vulnhub.Evidence, error)
 	PushVuln(ctx context.Context, projectID string, in vulnhub.PushVulnInput, opts ...vulnhub.CallOption) (*vulnhub.Vuln, error)
-	ValidateVuln(ctx context.Context, projectID string, in vulnhub.PushVulnInput, opts ...vulnhub.CallOption) (*vulnhub.ValidationResult, error)
 	Status(ctx context.Context) (*vulnhub.Actor, error)
 }
 
@@ -98,6 +97,10 @@ type vulnhubSubmitter struct {
 	now     func() time.Time
 	keyHash string
 	logf    func(format string, args ...any)
+	// Optional per-request platform passthrough (v19, P2-5): the submit
+	// handler copies them from the request body before calling Submit.
+	cvssScore   *float64
+	typeDetails map[string]any
 }
 
 func (v *vulnhubSubmitter) log(format string, args ...any) {
@@ -159,6 +162,24 @@ func (v *vulnhubSubmitter) Submit(ctx context.Context, findingID int64, requeste
 
 	build := vulnhub.BuildVulnSubmission(*view, vulnhub.SubmissionOptions{InstanceID: v.cfg.InstanceID})
 	proofs := vulnhub.BuildProofs(*view)
+	// Per-request cvssScore/typeDetails passthrough: apply to the payload and
+	// re-run the local gate so structured proofs count exactly like the
+	// platform's vuln-quality gate.
+	if v.cvssScore != nil || len(v.typeDetails) > 0 {
+		if v.cvssScore != nil {
+			build.Payload.CvssScore = v.cvssScore
+			build.GateInput.CvssScore = v.cvssScore
+		}
+		if len(v.typeDetails) > 0 {
+			build.Payload.TypeDetails = v.typeDetails
+			build.GateInput.TypeDetails = v.typeDetails
+		}
+		build.Gate = vulnhub.EvaluateGate(build.GateInput)
+		if len(view.Warnings) > 0 {
+			build.Gate.Warnings = append(append([]string{}, view.Warnings...), build.Gate.Warnings...)
+		}
+		build.Warnings = build.Gate.Warnings
+	}
 
 	existing, err := v.store.GetVulnhubSubmission(ctx, findingID, projectID)
 	if err != nil {
@@ -363,11 +384,11 @@ func (v *vulnhubSubmitter) newSubmission(existing *db.VulnhubSubmission, view *v
 func (v *vulnhubSubmitter) handlePrePushError(ctx context.Context, base *db.VulnhubSubmission, err error, stage string) error {
 	var ae *vulnhub.APIError
 	if errors.As(err, &ae) {
-		challenge := vulnhubErrorLooksLikeHTMLChallenge(err)
+		challenge := vulnhub.IsWAFChallenge(err) || vulnhubErrorLooksLikeHTMLChallenge(err)
 		base.State = db.VulnhubStateFailed
 		base.LastErrorCode = ae.Code
 		if challenge {
-			base.LastErrorCode = "VULNHUB_UPSTREAM_ERROR"
+			base.LastErrorCode = vulnhub.CodeWAFChallenge
 		}
 		base.LastError = ae.Message
 		base.Receipt = jsonRaw(map[string]any{
@@ -385,7 +406,7 @@ func (v *vulnhubSubmitter) handlePrePushError(ctx context.Context, base *db.Vuln
 			return &vulnhubSubmitError{Status: http.StatusBadGateway, Code: nonEmpty(ae.Code, "ARTEX_KEY_REVOKED"), Message: "VulnHub 密钥无效或已吊销，自动提交已熔断", Halted: true, Err: err}
 		}
 		if challenge {
-			return &vulnhubSubmitError{Status: http.StatusBadGateway, Code: "VULNHUB_UPSTREAM_ERROR", Message: "VulnHub WAF challenge page (HTML): " + ae.Message, Err: err}
+			return &vulnhubSubmitError{Status: http.StatusBadGateway, Code: vulnhub.CodeWAFChallenge, Message: ae.Message, Err: err}
 		}
 		code := nonEmpty(ae.Code, "VULNHUB_UPSTREAM_ERROR")
 		if vulnhub.IsProjectDenied(err) {
@@ -407,10 +428,10 @@ func (v *vulnhubSubmitter) handlePrePushError(ctx context.Context, base *db.Vuln
 func (v *vulnhubSubmitter) handlePushError(ctx context.Context, sub *db.VulnhubSubmission, err error, findingID int64) error {
 	var ae *vulnhub.APIError
 	if errors.As(err, &ae) {
-		challenge := vulnhubErrorLooksLikeHTMLChallenge(err)
+		challenge := vulnhub.IsWAFChallenge(err) || vulnhubErrorLooksLikeHTMLChallenge(err)
 		sub.LastErrorCode = ae.Code
 		if challenge {
-			sub.LastErrorCode = "VULNHUB_UPSTREAM_ERROR"
+			sub.LastErrorCode = vulnhub.CodeWAFChallenge
 		}
 		sub.LastError = ae.Message
 		sub.Receipt = jsonRaw(map[string]any{
@@ -427,8 +448,8 @@ func (v *vulnhubSubmitter) handlePushError(ctx context.Context, sub *db.VulnhubS
 		if challenge {
 			sub.State = db.VulnhubStateFailed
 			saved, _ := v.store.UpsertVulnhubSubmission(ctx, sub)
-			_ = v.store.AppendVulnhubEvent(ctx, saved.ID, findingID, "push_failed", map[string]any{"status": ae.Status, "code": "VULNHUB_UPSTREAM_ERROR", "challenge": true})
-			return &vulnhubSubmitError{Status: http.StatusBadGateway, Code: "VULNHUB_UPSTREAM_ERROR", Message: "VulnHub WAF challenge page (HTML): " + ae.Message, Submission: saved, Err: err}
+			_ = v.store.AppendVulnhubEvent(ctx, saved.ID, findingID, "push_failed", map[string]any{"status": ae.Status, "code": vulnhub.CodeWAFChallenge, "challenge": true})
+			return &vulnhubSubmitError{Status: http.StatusBadGateway, Code: vulnhub.CodeWAFChallenge, Message: ae.Message, Submission: saved, Err: err}
 		}
 		if vulnhub.IsTicketCallbackRequired(err) {
 			sub.State = db.VulnhubStateFailed
@@ -643,6 +664,7 @@ func (s *Server) newVulnhubSubmitterWithTimeout(timeoutSeconds int) (*vulnhubSub
 	cli, err := vulnhub.New(vulnhub.Options{
 		BaseURL: cfg.BaseURL, APIKey: cfg.APIKey, AuthHeader: cfg.AuthHeader,
 		Timeout: timeout, UserAgent: "artex/" + BuildVersion,
+		Proxy: cfg.Proxy,
 	})
 	if err != nil {
 		return nil, err

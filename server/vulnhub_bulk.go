@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -56,7 +57,7 @@ type vulnhubBulkAPI interface {
 	UploadEvidence(ctx context.Context, projectID string, in vulnhub.EvidenceUpload, opts ...vulnhub.CallOption) (*vulnhub.Evidence, error)
 	ListVulns(ctx context.Context, projectID string, f vulnhub.ListVulnsFilter) (*vulnhub.VulnList, error)
 	GetVuln(ctx context.Context, vulnID string) (*vulnhub.Vuln, error)
-	PushVulnBulkAsync(ctx context.Context, projectID string, in vulnhub.BulkAsyncInput) (*vulnhub.Job, error)
+	PushVulnBulkAsync(ctx context.Context, projectID string, in vulnhub.BulkAsyncInput, opts ...vulnhub.CallOption) (*vulnhub.Job, error)
 	GetJob(ctx context.Context, projectID, jobID string) (*vulnhub.Job, error)
 	RetryJob(ctx context.Context, projectID, jobID string) (*vulnhub.Job, error)
 }
@@ -496,6 +497,10 @@ func (b *vulnhubBulkService) GetJob(ctx context.Context, requestedProject, jobID
 	if strings.TrimSpace(job.JobID) == "" {
 		job.JobID = jobID
 	}
+	// Job results carry the platform ids: write them back into the local
+	// externalId→platform_vuln_id mapping (idempotent) so the sync page counts
+	// bulk submissions exactly like single ones (v19, P2-6).
+	b.writeBackJobResults(ctx, projectID, job)
 	return job, projectID, nil
 }
 
@@ -538,6 +543,7 @@ func (b *vulnhubBulkService) RetryJob(ctx context.Context, requestedProject, job
 	b.appendEvent(ctx, 0, 0, vulnhubBulkEventRetry, map[string]any{
 		"project_id": projectID, "job_id": job.JobID, "status": job.Status, "batch_key": job.BatchKey,
 	})
+	b.writeBackJobResults(ctx, projectID, job)
 	return job, projectID, nil
 }
 
@@ -835,9 +841,13 @@ func (b *vulnhubBulkService) BulkSubmit(ctx context.Context, req *vulnhubBulkSub
 	}
 
 	// --- Phase 4: create the async job ---
+	// Same monitoring header as single submission (v19, P2-6): the batch
+	// label is derived from the per-finding local classifications; explicit
+	// payloads passed the gate with evidenceIds and count as evidenced.
+	batchVerification := vulnhubBulkBatchVerification(pendingFindings, len(pendingVulns))
 	job, jerr := b.api.PushVulnBulkAsync(ctx, projectID, vulnhub.BulkAsyncInput{
 		Vulns: payloads, BatchKey: batchKey, Options: req.Options,
-	})
+	}, vulnhub.WithVerification(batchVerification))
 	if jerr != nil {
 		return fail(b.remoteError(ctx, jerr, "push_bulk_async"), "push_bulk_async")
 	}
@@ -860,6 +870,8 @@ func (b *vulnhubBulkService) BulkSubmit(ctx context.Context, req *vulnhubBulkSub
 		"total": len(items), "sent": len(payloads), "skipped": skippedCount,
 		"dedup_hit": job.DedupHit, "finding_ids": findingIDs,
 	})
+	// A dedup-hit or synchronously completed job may already carry results.
+	b.writeBackJobResults(ctx, projectID, job)
 
 	return &vulnhubBulkSubmitOutcome{
 		ProjectID: projectID, Mode: mode, BatchKey: batchKey, BatchKeyAuto: batchKeyAuto,
@@ -929,4 +941,128 @@ func int64ListJSON(ids []int64) string {
 		return "[]"
 	}
 	return string(raw)
+}
+
+// vulnhubBulkBatchVerification derives the batch-level X-ARTEX-Verification
+// label: reproduced only when every row is reproduced; otherwise the
+// strongest present class (evidenced > inferred > unverified).
+func vulnhubBulkBatchVerification(findings []vulnhubBulkPendingFinding, explicitCount int) string {
+	labels := make([]string, 0, len(findings)+explicitCount)
+	for _, pf := range findings {
+		labels = append(labels, pf.build.Verification)
+	}
+	for i := 0; i < explicitCount; i++ {
+		labels = append(labels, vulnhub.VerificationEvidenced)
+	}
+	if len(labels) == 0 {
+		return vulnhub.VerificationUnverified
+	}
+	allReproduced, anyEvidenced, anyInferred := true, false, false
+	for _, l := range labels {
+		switch l {
+		case vulnhub.VerificationReproduced:
+			anyEvidenced = true
+		case vulnhub.VerificationEvidenced:
+			anyEvidenced = true
+			allReproduced = false
+		case vulnhub.VerificationInferred:
+			anyInferred = true
+			allReproduced = false
+		default:
+			allReproduced = false
+		}
+	}
+	switch {
+	case allReproduced:
+		return vulnhub.VerificationReproduced
+	case anyEvidenced:
+		return vulnhub.VerificationEvidenced
+	case anyInferred:
+		return vulnhub.VerificationInferred
+	default:
+		return vulnhub.VerificationUnverified
+	}
+}
+
+// vulnhubFindingIDFromExternalID extracts the finding id from the stable
+// artex:<instance>:finding:<id> identity. Non-finding externalIds (explicit
+// vulns mode) return 0: they have no local finding to map.
+func vulnhubFindingIDFromExternalID(externalID string) int64 {
+	const marker = ":finding:"
+	i := strings.LastIndex(externalID, marker)
+	if i < 0 {
+		return 0
+	}
+	n, err := strconv.ParseInt(externalID[i+len(marker):], 10, 64)
+	if err != nil || n <= 0 {
+		return 0
+	}
+	return n
+}
+
+// writeBackJobResults maps completed bulk rows (externalId→platform_vuln_id)
+// into vulnhub_submissions so the sync page's "已提交漏洞" includes bulk
+// entries. It is idempotent: a row already submitted with the same platform id
+// is left untouched; existing payload/gate/verification are preserved.
+// Returns the number of rows written.
+func (b *vulnhubBulkService) writeBackJobResults(ctx context.Context, projectID string, job *vulnhub.Job) int {
+	if b == nil || b.store == nil || job == nil || len(job.Results) == 0 {
+		return 0
+	}
+	written := 0
+	for _, res := range job.Results {
+		vulnID := strings.TrimSpace(res.ID)
+		extID := strings.TrimSpace(res.ExternalID)
+		if vulnID == "" || extID == "" || strings.TrimSpace(res.Error) != "" {
+			continue
+		}
+		findingID := vulnhubFindingIDFromExternalID(extID)
+		if findingID <= 0 {
+			continue
+		}
+		existing, err := b.store.GetVulnhubSubmission(ctx, findingID, projectID)
+		if err != nil {
+			if b.logf != nil {
+				b.logf("[vulnhub] bulk writeback read mapping finding #%d: %v", findingID, err)
+			}
+			continue
+		}
+		if existing != nil && existing.State == db.VulnhubStateSubmitted && existing.PlatformVulnID == vulnID {
+			continue // idempotent replay
+		}
+		var sub *db.VulnhubSubmission
+		if existing != nil {
+			cp := *existing
+			sub = &cp
+		} else {
+			sub = &db.VulnhubSubmission{FindingID: findingID, ProjectID: projectID}
+		}
+		sub.ExternalID = extID
+		sub.State = db.VulnhubStateSubmitted
+		sub.PlatformVulnID = vulnID
+		sub.PlatformCode = res.Code
+		sub.LastErrorCode = ""
+		sub.LastError = ""
+		if sub.SubmittedAt == nil {
+			ts := b.timeNow()
+			sub.SubmittedAt = &ts
+		}
+		sub.Receipt = jsonRaw(map[string]any{
+			"bulk_job_id": job.JobID, "batch_key": job.BatchKey,
+			"id": res.ID, "code": res.Code, "externalId": extID, "dedup": res.Dedup,
+		})
+		saved, uerr := b.store.UpsertVulnhubSubmission(ctx, sub)
+		if uerr != nil {
+			if b.logf != nil {
+				b.logf("[vulnhub] bulk writeback upsert finding #%d: %v", findingID, uerr)
+			}
+			continue
+		}
+		b.appendEvent(ctx, saved.ID, findingID, "bulk_async_result_mapped", map[string]any{
+			"job_id": job.JobID, "platform_vuln_id": vulnID, "platform_code": res.Code,
+			"external_id": extID, "dedup": res.Dedup,
+		})
+		written++
+	}
+	return written
 }

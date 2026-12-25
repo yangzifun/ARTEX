@@ -7,12 +7,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf8"
-
-	"github.com/Autumn-27/artex/client/vulnhub"
 )
 
 // registerVulnhubTickets wires the authenticated report-ticket parity routes
@@ -23,7 +20,6 @@ import (
 func (s *Server) registerVulnhubTickets(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/vulnhub/tickets", s.vulnhubTicketsList)
 	mux.HandleFunc("GET /api/vulnhub/tickets/{ticketId}", s.vulnhubTicketDetail)
-	mux.HandleFunc("POST /api/vulnhub/tickets/{ticketId}/reply", s.vulnhubTicketReply)
 	mux.HandleFunc("POST /api/vulnhub/tickets/{ticketId}/callback", s.vulnhubTicketCallbackPost)
 	mux.HandleFunc("POST /api/vulnhub/tickets/{ticketId}/handle", s.vulnhubTicketHandlePost)
 }
@@ -36,10 +32,6 @@ func (s *Server) vulnhubTicketsList(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) vulnhubTicketDetail(w http.ResponseWriter, r *http.Request) {
 	s.handleVulnhubTicketDetail(w, r, s.newVulnhubTickets)
-}
-
-func (s *Server) vulnhubTicketReply(w http.ResponseWriter, r *http.Request) {
-	s.handleVulnhubTicketReply(w, r, s.newVulnhubTickets)
 }
 
 func (s *Server) vulnhubTicketCallbackPost(w http.ResponseWriter, r *http.Request) {
@@ -125,36 +117,6 @@ func (s *Server) handleVulnhubTicketDetail(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, body)
 }
 
-func (s *Server) handleVulnhubTicketReply(w http.ResponseWriter, r *http.Request, newTS vulnhubTicketsFactory) {
-	id := strings.TrimSpace(r.PathValue("ticketId"))
-	if id == "" {
-		writeVulnhubRetestError(w, vulnhubTicketIDRequired())
-		return
-	}
-	raw, rerr := readVulnhubTicketBody(w, r, maxVulnhubRetestBody)
-	if rerr != nil {
-		writeVulnhubRetestError(w, rerr)
-		return
-	}
-	body, visibility, verr := parseVulnhubTicketReply(raw)
-	if verr != nil {
-		writeVulnhubRetestError(w, verr)
-		return
-	}
-	ts, ok := vulnhubTicketsOrUnavailable(w, newTS)
-	if !ok {
-		return
-	}
-	out, detail, err := ts.Reply(r.Context(), id, body, visibility)
-	if err != nil {
-		writeVulnhubRetestError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok": true, "ticket_id": id, "project_id": detail.ProjectID, "reply": out,
-	})
-}
-
 func (s *Server) handleVulnhubTicketCallbackPost(w http.ResponseWriter, r *http.Request, newTS vulnhubTicketsFactory, forceAuto bool) {
 	id := strings.TrimSpace(r.PathValue("ticketId"))
 	if id == "" {
@@ -210,8 +172,7 @@ func (s *Server) handleVulnhubTicketCallbackPost(w http.ResponseWriter, r *http.
 // --- request parsing helpers ---
 
 // readVulnhubTicketBody reads one bounded body for the ticket endpoints. An
-// absent/empty body is returned as nil (callback treats it as {}; reply rejects
-// it).
+// absent/empty body is returned as nil (callback treats it as {}).
 func readVulnhubTicketBody(w http.ResponseWriter, r *http.Request, maxBytes int64) ([]byte, *vulnhubRetestError) {
 	if r.Body == nil {
 		return nil, nil
@@ -297,58 +258,4 @@ func parseVulnhubTicketListQuery(r *http.Request) (vulnhubTicketListQuery, *vuln
 		return bad("targetType / sourceType 过长")
 	}
 	return out, nil
-}
-
-// parseVulnhubTicketReply validates the reply body exactly like TSF:
-// {body, visibility} only, body non-empty (≤8000 chars), visibility exact
-// public|internal. It runs before any remote call so invalid replies are zero
-// remote (not even a detail read).
-func parseVulnhubTicketReply(raw []byte) (string, string, *vulnhubRetestError) {
-	bad := func(msg, field string) (string, string, *vulnhubRetestError) {
-		details, _ := json.Marshal(map[string]any{"field": field})
-		return "", "", &vulnhubRetestError{Status: http.StatusBadRequest, Code: "TICKET_REPLY_INVALID", Message: msg, Details: string(details)}
-	}
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || trimmed[0] != '{' {
-		return bad("请求体必须是 JSON 对象", "")
-	}
-	var top map[string]json.RawMessage
-	if err := json.Unmarshal(trimmed, &top); err != nil || top == nil {
-		return bad("请求体必须是 JSON 对象", "")
-	}
-	keys := make([]string, 0, len(top))
-	for k := range top {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		if k != "body" && k != "visibility" {
-			return bad(fmt.Sprintf("不支持字段：%s（允许：body、visibility）", k), k)
-		}
-	}
-	var body, visibility string
-	rawBody, hasBody := top["body"]
-	if !hasBody || bytes.Equal(bytes.TrimSpace(rawBody), []byte("null")) {
-		return bad("回复内容不能为空", "body")
-	}
-	if err := json.Unmarshal(rawBody, &body); err != nil {
-		return bad("body 必须是字符串", "body")
-	}
-	rawVis, hasVis := top["visibility"]
-	if !hasVis || bytes.Equal(bytes.TrimSpace(rawVis), []byte("null")) {
-		return bad("visibility 仅支持 public / internal", "visibility")
-	}
-	if err := json.Unmarshal(rawVis, &visibility); err != nil {
-		return bad("visibility 仅支持 public / internal", "visibility")
-	}
-	if strings.TrimSpace(body) == "" {
-		return bad("回复内容不能为空", "body")
-	}
-	if utf8.RuneCountInString(body) > vulnhub.TicketReplyMax {
-		return bad(fmt.Sprintf("回复内容长度不能超过 %d", vulnhub.TicketReplyMax), "body")
-	}
-	if visibility != "public" && visibility != "internal" {
-		return bad("visibility 仅支持 public / internal", "visibility")
-	}
-	return body, visibility, nil
 }

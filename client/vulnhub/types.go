@@ -47,6 +47,12 @@ type PushVulnInput struct {
 	CVE          string         `json:"cve,omitempty"`
 	AssetIDs     []string       `json:"assetIds,omitempty"`
 	DiscoveredAt string         `json:"discoveredAt,omitempty"`
+	// CvssScore and TypeDetails are passed through verbatim to the platform
+	// (v19, P2-5). TypeDetails carries the type-specific structured proof
+	// (weakpwd credentials list / host output / config item / network & cloud
+	// evidence) that the platform's vuln-proof gate accepts.
+	CvssScore   *float64       `json:"cvssScore,omitempty"`
+	TypeDetails map[string]any `json:"typeDetails,omitempty"`
 }
 
 // Vuln is the subset of a platform vulnerability view ARTEX consumes.
@@ -62,30 +68,6 @@ type Vuln struct {
 	FlowState  string `json:"flowState"`
 	Dedup      string `json:"dedup"`
 	Idempotent bool   `json:"idempotent"`
-}
-
-// ValidationResult mirrors POST /projects/:id/vulns/validate.
-type ValidationResult struct {
-	OK                  *bool     `json:"ok"`
-	Valid               *bool     `json:"valid"`
-	Missing             []Missing `json:"missing"`
-	Warnings            []string  `json:"warnings"`
-	DuplicateExternalID string    `json:"duplicateExternalId"`
-	RequiredElements    []string  `json:"requiredElements"`
-}
-
-// Passed reports whether the dry-run accepted the payload.
-func (r *ValidationResult) Passed() bool {
-	if r == nil {
-		return false
-	}
-	if r.Valid != nil {
-		return *r.Valid
-	}
-	if r.OK != nil {
-		return *r.OK
-	}
-	return len(r.Missing) == 0
 }
 
 // EvidenceUpload is the logical evidence input. Content is encoded as base64
@@ -160,33 +142,6 @@ type ChainStep struct {
 	Verification    string   `json:"verification,omitempty"`
 }
 
-// PushChainInput mirrors the current CreateChainDto.
-type PushChainInput struct {
-	Name          string      `json:"name"`
-	Goal          string      `json:"goal"`
-	EntryPoint    string      `json:"entryPoint"`
-	Prerequisites string      `json:"prerequisites,omitempty"`
-	Impact        string      `json:"impact,omitempty"`
-	Description   string      `json:"description,omitempty"`
-	Severity      string      `json:"severity,omitempty"`
-	Tags          []string    `json:"tags,omitempty"`
-	ExternalID    string      `json:"externalId,omitempty"`
-	KeyCommand    string      `json:"keyCommand,omitempty"`
-	KeyResult     string      `json:"keyResult,omitempty"`
-	JudgmentBasis string      `json:"judgmentBasis,omitempty"`
-	Steps         []ChainStep `json:"steps,omitempty"`
-}
-
-// Chain is the subset of a chain response ARTEX consumes.
-type Chain struct {
-	ID         string `json:"id"`
-	Code       string `json:"code"`
-	Name       string `json:"name"`
-	ExternalID string `json:"externalId"`
-	Dedup      string `json:"dedup"`
-	Idempotent bool   `json:"idempotent"`
-}
-
 // BulkAsyncInput is the POST /projects/:id/vulns/bulk-async body.
 type BulkAsyncInput struct {
 	Vulns    []PushVulnInput `json:"vulns"`
@@ -243,7 +198,10 @@ type PushRetestInput struct {
 	RetesterID string `json:"retesterId,omitempty"`
 }
 
-// PushRetestResult is the subset of POST /vulns/:id/retests ARTEX consumes.
+// PushRetestResult is the retest-round receipt shape ARTEX consumes. The
+// direct POST /vulns/:id/retests SDK call was removed in v19 (outside the
+// ARTEX key whitelist); the type is kept for the ticket-callback retest
+// passthrough receipt parsing.
 type PushRetestResult struct {
 	RetestID   string  `json:"retestId"`
 	Round      int     `json:"round"`

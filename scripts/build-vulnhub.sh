@@ -39,7 +39,7 @@ ARTEX VulnHub 受管构建（钉版 Go + 内嵌前端 + 受管 ZIP + SHA256SUMS�
 
 用法：
   scripts/build-vulnhub.sh [选项]
-  scripts/build-vulnhub.sh --version 0.3.43-vulnhub.1
+  scripts/build-vulnhub.sh --version 0.3.43-vulnhub.19
 
 选项：
   --version VERSION     写入二进制/包名的版本（等价 ARTEX_BUILD_VERSION）。

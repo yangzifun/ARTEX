@@ -20,19 +20,12 @@ import (
 
 // --- fakes (no PostgreSQL, no network) ---
 
-type ticketReplyCall struct {
-	ticketID   string
-	body       string
-	visibility string
-}
-
 type fakeVulnhubTicketAPI struct {
 	mu    sync.Mutex
 	calls int
 
 	listCalls   []vulnhub.TicketListFilter
 	detailCalls []string
-	replyCalls  []ticketReplyCall
 
 	listResult    *vulnhub.TicketList
 	listByProject map[string]*vulnhub.TicketList
@@ -40,9 +33,6 @@ type fakeVulnhubTicketAPI struct {
 
 	detail    *vulnhub.TicketDetail
 	detailErr error
-
-	replyResult *vulnhub.TicketReplyResult
-	replyErr    error
 }
 
 func (f *fakeVulnhubTicketAPI) ListTicketsFiltered(_ context.Context, filter vulnhub.TicketListFilter) (*vulnhub.TicketList, error) {
@@ -80,21 +70,6 @@ func (f *fakeVulnhubTicketAPI) GetTicketDetail(_ context.Context, ticketID strin
 	return &cp, nil
 }
 
-func (f *fakeVulnhubTicketAPI) ReplyTicket(_ context.Context, ticketID, body, visibility string) (*vulnhub.TicketReplyResult, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.calls++
-	f.replyCalls = append(f.replyCalls, ticketReplyCall{ticketID: ticketID, body: body, visibility: visibility})
-	if f.replyErr != nil {
-		return nil, f.replyErr
-	}
-	if f.replyResult != nil {
-		cp := *f.replyResult
-		return &cp, nil
-	}
-	return &vulnhub.TicketReplyResult{ID: "reply-1", TicketID: ticketID, No: "T-001", Status: "answered", Visibility: visibility}, nil
-}
-
 func (f *fakeVulnhubTicketAPI) lists() []vulnhub.TicketListFilter {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -105,12 +80,6 @@ func (f *fakeVulnhubTicketAPI) details() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.detailCalls...)
-}
-
-func (f *fakeVulnhubTicketAPI) replies() []ticketReplyCall {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]ticketReplyCall(nil), f.replyCalls...)
 }
 
 // ticketMemStore extends memVulnhubStore with the ticket service's store
@@ -280,15 +249,6 @@ func ticketDetailRequest(t *testing.T, h *ticketHarness, ticketID string) *httpt
 	req.SetPathValue("ticketId", ticketID)
 	rec := httptest.NewRecorder()
 	(&Server{}).handleVulnhubTicketDetail(rec, req, h.factory())
-	return rec
-}
-
-func ticketReplyRequest(t *testing.T, h *ticketHarness, ticketID, body string) *httptest.ResponseRecorder {
-	t.Helper()
-	req := httptest.NewRequest(http.MethodPost, "/api/vulnhub/tickets/"+ticketID+"/reply", strings.NewReader(body))
-	req.SetPathValue("ticketId", ticketID)
-	rec := httptest.NewRecorder()
-	(&Server{}).handleVulnhubTicketReply(rec, req, h.factory())
 	return rec
 }
 
@@ -739,115 +699,6 @@ func TestVulnhubTicketDetailDeniedMissingAndErrors(t *testing.T) {
 	h404 := newTicketHarness(cfg, nil)
 	h404.api.detailErr = &vulnhub.APIError{Status: http.StatusNotFound, Code: "REPORT_TICKET_NOT_FOUND", Message: "工单不存在"}
 	requireTicketError(t, ticketDetailRequest(t, h404, "t-404"), http.StatusNotFound, "REPORT_TICKET_NOT_FOUND")
-}
-
-// ============================================================================
-// Reply
-// ============================================================================
-
-func TestVulnhubTicketReplyValidationIsZeroRemote(t *testing.T) {
-	cfg := testVulnhubConfig()
-	cases := []struct {
-		name string
-		body string
-	}{
-		{"empty object", `{}`},
-		{"null body", `{"body":null,"visibility":"public"}`},
-		{"blank body", `{"body":"   ","visibility":"public"}`},
-		{"missing visibility", `{"body":"hello"}`},
-		{"null visibility", `{"body":"hello","visibility":null}`},
-		{"bad visibility", `{"body":"hello","visibility":"everyone"}`},
-		{"visibility wrong case", `{"body":"hello","visibility":"Public"}`},
-		{"unknown key", `{"body":"hello","visibility":"public","status":"closed"}`},
-		{"body non-string", `{"body":7,"visibility":"public"}`},
-		{"not object", `[]`},
-		{"malformed", `{"body":`},
-		{"too long", `{"body":"` + strings.Repeat("a", 8001) + `","visibility":"public"}`},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			h := newTicketHarness(cfg, nil)
-			h.api.detail = baseTicketDetail("p1", "vuln", "v-1")
-			rec := ticketReplyRequest(t, h, "t-1", tc.body)
-			requireTicketError(t, rec, http.StatusBadRequest, "TICKET_REPLY_INVALID")
-			if len(h.api.details()) != 0 || len(h.api.replies()) != 0 {
-				t.Fatalf("invalid reply reached remote: details=%v replies=%v", h.api.details(), h.api.replies())
-			}
-		})
-	}
-}
-
-func TestVulnhubTicketReplySuccessAllowlistAndHalt(t *testing.T) {
-	cfg := testVulnhubConfig()
-	h := newTicketHarness(cfg, nil)
-	h.api.detail = baseTicketDetail("p1", "vuln", "v-1")
-	rec := ticketReplyRequest(t, h, "t-1", `{"body":"已收到反馈，正在补充材料。","visibility":"public"}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	var got struct {
-		OK        bool                      `json:"ok"`
-		TicketID  string                    `json:"ticket_id"`
-		ProjectID string                    `json:"project_id"`
-		Reply     vulnhub.TicketReplyResult `json:"reply"`
-	}
-	ticketDecode(t, rec, &got)
-	if !got.OK || got.TicketID != "t-1" || got.ProjectID != "p1" || got.Reply.ID != "reply-1" || got.Reply.Status != "answered" {
-		t.Fatalf("reply envelope = %+v", got)
-	}
-	replies := h.api.replies()
-	if len(replies) != 1 || replies[0].ticketID != "t-1" || replies[0].body != "已收到反馈，正在补充材料。" || replies[0].visibility != "public" {
-		t.Fatalf("reply calls = %+v", replies)
-	}
-	if ds := h.api.details(); len(ds) != 1 || ds[0] != "t-1" {
-		t.Fatalf("reply must load the ticket before writing: details=%v", ds)
-	}
-
-	// internal visibility passes through.
-	h.api.replyCalls = nil
-	rec = ticketReplyRequest(t, h, "t-1", `{"body":"内部备注：先核实证据","visibility":"internal"}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("internal status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	if replies = h.api.replies(); len(replies) != 1 || replies[0].visibility != "internal" {
-		t.Fatalf("internal reply = %+v", replies)
-	}
-
-	// 8000-rune body is the allowed boundary.
-	hBoundary := newTicketHarness(cfg, nil)
-	hBoundary.api.detail = baseTicketDetail("p1", "vuln", "v-1")
-	boundaryBody, _ := json.Marshal(map[string]any{"body": strings.Repeat("好", 8000), "visibility": "public"})
-	rec = ticketReplyRequest(t, hBoundary, "t-1", string(boundaryBody))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("8000-char boundary status=%d body=%s", rec.Code, rec.Body.String())
-	}
-
-	// Ticket in another project → 403 and zero ReplyTicket writes.
-	hDeny := newTicketHarness(cfg, nil)
-	hDeny.api.detail = baseTicketDetail("p2", "vuln", "v-2")
-	rec = ticketReplyRequest(t, hDeny, "t-1", `{"body":"已收到","visibility":"public"}`)
-	requireTicketError(t, rec, http.StatusForbidden, "ARTEX_PROJECT_DENIED")
-	if len(hDeny.api.details()) != 1 || len(hDeny.api.replies()) != 0 {
-		t.Fatalf("denied reply reached write: details=%v replies=%v", hDeny.api.details(), hDeny.api.replies())
-	}
-
-	// Platform 404 → 404, no reply call.
-	h404 := newTicketHarness(cfg, nil)
-	h404.api.detailErr = &vulnhub.APIError{Status: http.StatusNotFound, Code: "REPORT_TICKET_NOT_FOUND", Message: "工单不存在"}
-	requireTicketError(t, ticketReplyRequest(t, h404, "t-1", `{"body":"已收到","visibility":"public"}`), http.StatusNotFound, "REPORT_TICKET_NOT_FOUND")
-	if len(h404.api.replies()) != 0 {
-		t.Fatalf("404 reply still wrote: %v", h404.api.replies())
-	}
-
-	// A persisted 401 halt blocks the write before it is attempted.
-	hHalt := newTicketHarness(cfg, nil)
-	hHalt.api.detail = baseTicketDetail("p1", "vuln", "v-1")
-	hHalt.store.halt = &db.VulnhubHalt{Code: "ARTEX_KEY_REVOKED", Message: "revoked", At: time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC), KeyHash: vulnhubKeyHash(cfg.APIKey)}
-	rec = ticketReplyRequest(t, hHalt, "t-1", `{"body":"已收到","visibility":"public"}`)
-	body := requireTicketError(t, rec, http.StatusConflict, "VULNHUB_HALTED")
-	if !body.Halted || len(hHalt.api.replies()) != 0 {
-		t.Fatalf("halted reply = body:%+v replies:%v", body, hHalt.api.replies())
-	}
 }
 
 // ============================================================================
@@ -1624,7 +1475,6 @@ func TestVulnhubTicketsRoutesRegistered(t *testing.T) {
 	cases := []struct{ method, path, want string }{
 		{http.MethodGet, "/api/vulnhub/tickets", "GET /api/vulnhub/tickets"},
 		{http.MethodGet, "/api/vulnhub/tickets/t-1", "GET /api/vulnhub/tickets/{ticketId}"},
-		{http.MethodPost, "/api/vulnhub/tickets/t-1/reply", "POST /api/vulnhub/tickets/{ticketId}/reply"},
 		{http.MethodPost, "/api/vulnhub/tickets/t-1/callback", "POST /api/vulnhub/tickets/{ticketId}/callback"},
 		{http.MethodPost, "/api/vulnhub/tickets/t-1/handle", "POST /api/vulnhub/tickets/{ticketId}/handle"},
 	}
@@ -1636,8 +1486,10 @@ func TestVulnhubTicketsRoutesRegistered(t *testing.T) {
 		}
 	}
 
-	// Wrong methods must not resolve to a handler.
+	// The reply write route was removed in v19 (outside the ARTEX key
+	// whitelist); wrong methods must not resolve to a handler either.
 	for _, tc := range []struct{ method, path string }{
+		{http.MethodPost, "/api/vulnhub/tickets/t-1/reply"},
 		{http.MethodDelete, "/api/vulnhub/tickets/t-1"},
 		{http.MethodGet, "/api/vulnhub/tickets/t-1/callback"},
 		{http.MethodGet, "/api/vulnhub/tickets/t-1/reply"},

@@ -4,16 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 )
 
-// Chain status values from the platform's CHAIN_STATUSES enum. The platform
-// enforces the allowed transitions (draft→validated→delivered→archived, with
-// validated/delivered→archived); ARTEX validates membership and forwards the
-// transition so the platform's error codes stay authoritative.
+// Chain status values from the platform's CHAIN_STATUSES enum. ARTEX only
+// validates membership for the read-side list `status` filter; status
+// transitions are managed on the platform (the write routes are outside the
+// ARTEX key whitelist and were removed in v19).
 const (
 	ChainStatusDraft     = "draft"
 	ChainStatusValidated = "validated"
@@ -54,8 +53,8 @@ func ValidHypothesisState(s string) bool {
 	return false
 }
 
-// ChainStepDetail is the read-side step shape. It extends the create-side
-// ChainStep subset with the platform's ATT&CK annotations and resolved
+// ChainStepDetail is the read-side step shape. It extends the ChainStep
+// subset with the platform's ATT&CK annotations and resolved
 // vuln/asset/evidence objects so detail views do not silently drop fields.
 type ChainStepDetail struct {
 	ChainStep
@@ -69,11 +68,9 @@ type ChainStepDetail struct {
 }
 
 // ChainDetail is the full attack-chain view returned by the platform's
-// GET/PATCH /chains/{id}, POST /chains/{id}/status and list endpoints.
-//
-// Unlike the minimal Chain summary returned by PushChain, ChainDetail carries
-// projectId (ARTEX uses it to verify the owning project is inside the
-// configured allowlist) plus the content fields and steps.
+// GET /chains/{id} and list endpoints. It carries projectId (ARTEX uses it to
+// verify the owning project is inside the configured allowlist) plus the
+// content fields and steps.
 type ChainDetail struct {
 	ID                   string            `json:"id"`
 	Code                 string            `json:"code"`
@@ -125,65 +122,6 @@ type ChainListFilter struct {
 	Q               string
 	Origin          string
 	HypothesisState string
-}
-
-// UpdateChainInput mirrors the platform's UpdateChainDto. Only chain-level
-// fields are accepted: steps are intentionally absent (the platform PATCH
-// endpoint does not update them) and status must go through
-// UpdateChainStatus / POST /chains/{id}/status.
-//
-// Fields are pointers so an omitted field is distinguished from an explicit
-// empty value: nil leaves the field untouched, a pointer to "" (or an empty
-// Tags slice) clears it, matching the platform DTO's presence semantics.
-type UpdateChainInput struct {
-	Name          *string   `json:"name,omitempty"`
-	Goal          *string   `json:"goal,omitempty"`
-	EntryPoint    *string   `json:"entryPoint,omitempty"`
-	Prerequisites *string   `json:"prerequisites,omitempty"`
-	Impact        *string   `json:"impact,omitempty"`
-	Description   *string   `json:"description,omitempty"`
-	Severity      *string   `json:"severity,omitempty"`
-	Tags          *[]string `json:"tags,omitempty"`
-	ExternalID    *string   `json:"externalId,omitempty"`
-	KeyCommand    *string   `json:"keyCommand,omitempty"`
-	KeyResult     *string   `json:"keyResult,omitempty"`
-	JudgmentBasis *string   `json:"judgmentBasis,omitempty"`
-}
-
-// IsEmpty reports whether no update field is set.
-func (in UpdateChainInput) IsEmpty() bool {
-	return in.Name == nil && in.Goal == nil && in.EntryPoint == nil &&
-		in.Prerequisites == nil && in.Impact == nil && in.Description == nil &&
-		in.Severity == nil && in.Tags == nil && in.ExternalID == nil &&
-		in.KeyCommand == nil && in.KeyResult == nil && in.JudgmentBasis == nil
-}
-
-// ChainStatusInput mirrors UpdateChainStatusDto.
-type ChainStatusInput struct {
-	Status string `json:"status"`
-	Note   string `json:"note,omitempty"`
-}
-
-// ChainValidationResult mirrors the platform's POST
-// /projects/{projectId}/chains/validate dry-run response.
-type ChainValidationResult struct {
-	Valid            bool      `json:"valid"`
-	OK               *bool     `json:"ok,omitempty"`
-	Missing          []Missing `json:"missing"`
-	Warnings         []string  `json:"warnings"`
-	RequiredElements []string  `json:"requiredElements"`
-}
-
-// Passed reports whether the dry-run accepted the payload. It accepts either
-// `valid` (current chain endpoint) or `ok` (older generic validate envelope).
-func (r *ChainValidationResult) Passed() bool {
-	if r == nil {
-		return false
-	}
-	if r.OK != nil {
-		return *r.OK
-	}
-	return r.Valid
 }
 
 func chainPath(chainID, suffix string) string {
@@ -244,57 +182,6 @@ func (c *Client) GetChain(ctx context.Context, chainID string) (*ChainDetail, er
 	var out ChainDetail
 	if err := c.getJSON(ctx, chainPath(id, ""), nil, &out); err != nil {
 		return nil, err
-	}
-	return &out, nil
-}
-
-// UpdateChain patches the chain-level fields accepted by the platform's
-// UpdateChainDto (PATCH /chains/{id}). It is idempotent: retrying the same
-// patch cannot create a second record.
-func (c *Client) UpdateChain(ctx context.Context, chainID string, in UpdateChainInput, opts ...CallOption) (*ChainDetail, error) {
-	id, err := requireChainID(chainID)
-	if err != nil {
-		return nil, err
-	}
-	var out ChainDetail
-	if err := c.writeJSON(ctx, http.MethodPatch, chainPath(id, ""), in, &out, true, opts...); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-// UpdateChainStatus posts one status transition (POST /chains/{id}/status).
-// Same-value transitions are idempotent on the platform (unchanged=true); a
-// real transition is safe to retry because re-posting the same target status
-// becomes a same-value no-op.
-func (c *Client) UpdateChainStatus(ctx context.Context, chainID string, in ChainStatusInput, opts ...CallOption) (*ChainDetail, error) {
-	id, err := requireChainID(chainID)
-	if err != nil {
-		return nil, err
-	}
-	var out ChainDetail
-	if err := c.writeJSON(ctx, http.MethodPost, chainPath(id, "/status"), in, &out, true, opts...); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-// ValidateChain runs the platform's chain completeness dry-run (POST
-// /projects/{projectId}/chains/validate). It is read-only (no record is
-// created) and returns the friendly missing[]/warnings[] report.
-func (c *Client) ValidateChain(ctx context.Context, projectID string, in PushChainInput, opts ...CallOption) (*ChainValidationResult, error) {
-	if err := requireProject(projectID); err != nil {
-		return nil, err
-	}
-	var out ChainValidationResult
-	if err := c.writeJSON(ctx, http.MethodPost, projectPath(projectID, "/chains/validate"), in, &out, true, opts...); err != nil {
-		return nil, err
-	}
-	if out.Missing == nil {
-		out.Missing = []Missing{}
-	}
-	if out.Warnings == nil {
-		out.Warnings = []string{}
 	}
 	return &out, nil
 }

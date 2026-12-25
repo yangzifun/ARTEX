@@ -4,6 +4,23 @@
 
 ## [Unreleased]
 
+### ARTEX 自身缺陷修复（v0.3.43-vulnhub.19，2026-12-26）
+
+针对 12-26 断连事件复盘的 10 项自身缺陷修复（方案：TSF 工作区《ARTEX自身问题修复方案-2026-12-26》；逐项落点与验收见 docs/VULNHUB-CLIENT.md §16）。
+
+- **P1-1 出站代理显式化（根因级）**：`client/vulnhub` 默认 `tr.Proxy=nil`=直连，不再静默继承环境 `HTTP(S)_PROXY`；新增 `vulnhub.proxy` + `ARTEX_VULNHUB_PROXY`（http/https/socks5/socks5h，可带账密，复用 selfupdate 代理解析）；`Options.Proxy` 注入全部生产客户端；status/settings 增掩码 `proxy`（账密不回显），传输错误包装 `via proxy …` 明示来源。**迁移**：原依赖环境代理的部署须显式配置 `vulnhub.proxy`/`ARTEX_VULNHUB_PROXY`，否则升级后为直连（205 现网本就直连，无需迁移）。
+- **P1-2 WAF 挑战分类器**：text/html（含 200 JS 挑战）/468/`acw_sc__v2`/`arg1`/`aliyun_waf_aa`/SafeLine → 本地码 `VULNHUB_WAF_CHALLENGE`（保留原 status）+ actionable 文案；heartbeat/submit/retry 归传输类（不 halt、不记门禁失败）；专用退避尊重 Retry-After 封顶 2min；status `failure_class=challenge` + UI 挑战横幅。
+- **P1-3 心跳可观测**：status 增 `next_attempt_at/backoff_seconds/failure_class`；UI 连接卡下次重试倒计时 +「立即重试」（新端点 `POST /api/vulnhub/heartbeat/retry`，重置退避+即时尝试）；「测试连接」成功重置退避；连败 ≥5 经 notify 渠道告警（每 5 次一次）；401 halt/403 stop 语义不变。
+- **P2-4 blockNewInRetest 默认 false**：与平台 D26 放宽口径一致（复测期新发现默认放行）；env/已保存值尊重，存量 true 不强制迁移；README v14 口径纠偏。
+- **P2-5 门禁对齐平台**：gate 接受 typeDetails 结构化证明（weakpwd 口令列表/host+output/privilege/network/cloud/config item+当前值，镜像平台 vuln-proof.ts 阈值）；单条+bulk 透传 `cvssScore`/`typeDetails`；cvss 缺失仅 advisory。
+- **P2-6 bulk 对齐**：bulk-async 携带与单条同口径 `X-ARTEX-Verification` 头（批次级分类）；job 结果幂等回写 `vulnhub_submissions`（externalId→platform_vuln_id，receipt 含 bulk_job_id）；同步页「已提交漏洞」含 bulk 条目（「批量」徽标）。
+- **P3-7 越子集清理**：retest 直推（POST /vulns/:id/retests，白名单外必 403）改走 **ticket callback retest 透传**（ticketId 显式或自动解析活跃复测工单；无工单 409 RETEST_TICKET_REQUIRED）；删除工单回复/链路写/证据 attach·signed-url·caption 路由与 SDK（平台人工通道，docs §16.7 明示）；死 SDK `ValidateVuln`/`UpdateTicketStatus`/旧 `ListTickets`/`GetTicket`/`BuildRetestProofs`/`BuildChainInput` 删除；只读 pull 保留；grep 零残留。
+- **P3-8 错误码映射文档化**：`PROJECT_AUTHORIZATION_REVOKED`/`PROJECT_AUTH_CHECK_FAILED` ↔ 403 `ARTEX_PROJECT_DENIED` 等映射表入 docs/VULNHUB-CLIENT.md §16.8；UI 指路峰巢「API 管理」项目授权/密钥授权范围。
+- **P3-9 UI 审计**：基线已无 10.14.0.205 硬编码占位与硬编码英文（审计确认）；新增 UI 全量 t() 双语 + 主题类（dark: 变体）。
+- **P3-10 /api/health**：无管理员 JWT 返回 version + heartbeat 状态摘要（不含密钥/项目明细）；/api/version 保持鉴权。
+- **测试**：新增 proxy/challenge/gate-typeDetails/bulk-header/heartbeat-v19/config-v19/server-v19 测试；`GOTOOLCHAIN=go1.26.10 go build ./...` 0 错误；`go test ./client/vulnhub/... ./server/... ./config/...` 全绿；web `next build --webpack` 0（Turbopack 在 node_modules junction 环境恐慌，属环境限制）。
+- 构建：`scripts/build-vulnhub.sh --version 0.3.43-vulnhub.19`（ldflags 注入 main.version + server.VulnhubVersion；自更新禁用不变）。
+
 ### 峰巢（VulnHub）独立客户端接入（本地改造）
 
 - 基于上游 **v0.3.43**（`04ecb98f`）获取并改造；基线 tag `upstream-v0.3.43`。

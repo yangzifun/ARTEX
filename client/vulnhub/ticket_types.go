@@ -39,25 +39,6 @@ type TicketListFilter struct {
 	AssigneeID     string
 }
 
-// TicketReplyResult is the platform receipt of POST /report-tickets/:id/replies.
-type TicketReplyResult struct {
-	ID         string `json:"id"`
-	TicketID   string `json:"ticketId"`
-	No         string `json:"no"`
-	Status     string `json:"status"`
-	Visibility string `json:"visibility"`
-	ReviewID   string `json:"reviewId,omitempty"`
-}
-
-// TicketStatusResult is the platform receipt of PATCH /report-tickets/:id.
-type TicketStatusResult struct {
-	ID       string `json:"id"`
-	No       string `json:"no"`
-	Status   string `json:"status"`
-	Changed  bool   `json:"changed"`
-	ClosedAt string `json:"closedAt,omitempty"`
-}
-
 // TicketMessage is one author-visible reply/visitor message of a ticket thread.
 type TicketMessage struct {
 	ID           string `json:"id"`

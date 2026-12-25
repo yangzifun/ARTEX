@@ -26,8 +26,12 @@ type vulnhubRetestAPI interface {
 	ListRetestPending(ctx context.Context, projectID string) (*vulnhub.VulnList, error)
 	GetInitialSnapshot(ctx context.Context, vulnID string) (json.RawMessage, error)
 	ListRetests(ctx context.Context, vulnID string) ([]vulnhub.Retest, error)
-	PushRetest(ctx context.Context, vulnID string, in vulnhub.PushRetestInput) (*vulnhub.PushRetestResult, error)
 	CallbackTicket(ctx context.Context, ticketID string, in vulnhub.TicketCallbackInput) (json.RawMessage, error)
+	// Ticket reads used to resolve the retest ticket for the callback
+	// passthrough (v19, P3-7: POST /vulns/:id/retests is outside the ARTEX
+	// key whitelist; the callback retest member is the only in-subset path).
+	ListTicketsFiltered(ctx context.Context, f vulnhub.TicketListFilter) (*vulnhub.TicketList, error)
+	GetTicketDetail(ctx context.Context, ticketID string) (*vulnhub.TicketDetail, error)
 }
 
 // Compile-time proof that the production SDK client still satisfies the whole
@@ -77,6 +81,9 @@ func (e *vulnhubRetestError) Unwrap() error { return e.Err }
 type vulnhubRetestRequest struct {
 	ProjectID   string                   `json:"projectId"`
 	VulnID      string                   `json:"vulnId"`
+	// TicketID optionally names the retest ticket to carry this round. When
+	// empty the retester resolves the active ticket targeting the vuln.
+	TicketID    string                   `json:"ticketId"`
 	Result      string                   `json:"result"`
 	VulnStatus  json.RawMessage          `json:"vulnStatus,omitempty"`
 	IsFixed     json.RawMessage          `json:"isFixed,omitempty"`
@@ -104,6 +111,9 @@ type vulnhubRetestOutcome struct {
 	Warnings   []string
 	// Payload is the exact body sent to PushRetest (useful for audits/tests).
 	Payload vulnhub.PushRetestInput
+	// TicketID / Callback record the in-subset delivery path (v19, P3-7).
+	TicketID string
+	Callback json.RawMessage
 }
 
 // vulnhubTicketCallbackRequest is the POST
@@ -420,7 +430,14 @@ func (rt *vulnhubRetester) History(ctx context.Context, vulnID string) ([]vulnhu
 //
 //	config → project allowlist → halt check → mapped submission proof
 //	→ payload/D100/evidence/proof local gate (zero remote writes)
-//	→ PushRetest (exactly once; SDK never blind-retries) → receipt + events.
+//	→ ticket callback retest passthrough (exactly once; SDK never
+//	  blind-retries) → receipt + events.
+//
+// v19 (P3-7): POST /vulns/:id/retests is NOT in the ARTEX service-key
+// whitelist (the platform always answers 403), so the round is delivered via
+// POST /report-tickets/:id/callback with the gated retest object as its
+// `retest` member. The ticket comes from req.TicketID or is resolved from the
+// active tickets targeting the mapped vuln.
 //
 // A finding without a vulnhub_submissions row carrying a platform vuln id in
 // the resolved project is rejected with 409 RETEST_REQUIRES_SUBMISSION; the
@@ -530,23 +547,29 @@ func (rt *vulnhubRetester) Retest(ctx context.Context, findingID int64, req *vul
 		}
 	}
 
+	ticketID, terr := rt.resolveRetestTicket(ctx, projectID, vulnID, strings.TrimSpace(req.TicketID))
+	if terr != nil {
+		rt.recordRetestFailure(ctx, subID, findingID, vulnID, terr)
+		return nil, terr
+	}
+	retestRaw, merr := json.Marshal(p)
+	if merr != nil {
+		return nil, &vulnhubRetestError{Status: http.StatusInternalServerError, Code: "BUILD_VIEW_FAILED", Message: "构建复测回调失败: " + merr.Error(), Err: merr}
+	}
 	rt.appendEvent(ctx, subID, findingID, "retest_submitting", map[string]any{
 		"vuln_id": vulnID, "result": p.Result, "vuln_status": p.VulnStatus, "is_fixed": p.IsFixed,
 		"method": p.Method, "evidences": p.Evidences, "test_case_count": len(p.TestCases),
 		"has_poc": strings.TrimSpace(p.POC) != "", "retester_id": p.RetesterID, "retest_date": p.RetestDate,
+		"ticket_id": ticketID, "via": "ticket_callback",
 	})
 
-	res, perr := rt.api.PushRetest(ctx, vulnID, p)
-	if perr != nil {
-		re := rt.remoteError(ctx, perr, "push_retest")
+	raw, cerr := rt.api.CallbackTicket(ctx, ticketID, vulnhub.TicketCallbackInput{Retest: retestRaw})
+	if cerr != nil {
+		re := rt.remoteError(ctx, cerr, "callback_retest")
 		rt.recordRetestFailure(ctx, subID, findingID, vulnID, re)
 		return nil, re
 	}
-	if res == nil || strings.TrimSpace(res.RetestID) == "" {
-		re := &vulnhubRetestError{Status: http.StatusBadGateway, Code: "VULNHUB_UPSTREAM_ERROR", Message: "平台未返回复测回执（retestId 为空）"}
-		rt.recordRetestFailure(ctx, subID, findingID, vulnID, re)
-		return nil, re
-	}
+	res := parseRetestCallbackReceipt(raw)
 	vulnStatus := res.VulnStatus
 	if vulnStatus == nil {
 		vulnStatus = p.VulnStatus
@@ -559,6 +582,7 @@ func (rt *vulnhubRetester) Retest(ctx context.Context, findingID int64, req *vul
 		FindingID: findingID, ProjectID: projectID, VulnID: vulnID,
 		Result: p.Result, Retest: res, VulnStatus: vulnStatus, IsFixed: isFixed,
 		Gate: gate, Warnings: gate.Warnings, Payload: p,
+		TicketID: ticketID, Callback: raw,
 	}
 	rt.appendEvent(ctx, subID, findingID, "retest_submitted", map[string]any{
 		"vuln_id": vulnID, "retest_id": res.RetestID, "round": res.Round,
@@ -566,8 +590,107 @@ func (rt *vulnhubRetester) Retest(ctx context.Context, findingID int64, req *vul
 		"method": p.Method, "evidence_count": len(p.Evidences), "evidence_ids": retestEvidenceIDs(p.Evidences),
 		"test_case_count": len(p.TestCases), "has_poc": strings.TrimSpace(p.POC) != "",
 		"retester_id": p.RetesterID, "retest_date": p.RetestDate,
+		"ticket_id": ticketID, "via": "ticket_callback",
 	})
 	return out, nil
+}
+
+// resolveRetestTicket picks the ticket that carries the retest callback.
+// An explicit ticketId must belong to the resolved project and target the
+// mapped vuln; otherwise the active (open/answered) vuln tickets are listed
+// and a marked retest ticket is preferred (the platform stays authoritative
+// for retest-ness). No active ticket → 409 RETEST_TICKET_REQUIRED with an
+// actionable message (create the retest ticket on the platform first).
+func (rt *vulnhubRetester) resolveRetestTicket(ctx context.Context, projectID, vulnID, explicit string) (string, *vulnhubRetestError) {
+	if explicit != "" {
+		detail, err := rt.api.GetTicketDetail(ctx, explicit)
+		if err != nil {
+			return "", rt.remoteError(ctx, err, "get_retest_ticket")
+		}
+		if detail == nil {
+			return "", &vulnhubRetestError{Status: http.StatusBadGateway, Code: "VULNHUB_INVALID_RESPONSE", Message: "平台返回了空的工单详情"}
+		}
+		if strings.TrimSpace(detail.ProjectID) != projectID ||
+			!strings.EqualFold(strings.TrimSpace(detail.TargetType), "vuln") ||
+			strings.TrimSpace(detail.TargetID) != vulnID {
+			return "", &vulnhubRetestError{
+				Status: http.StatusConflict, Code: "RETEST_TICKET_MISMATCH",
+				Message: "ticketId 对应的工单不属于该项目或未 targeting 该漏洞（需 targetType=vuln 且 targetId=" + vulnID + "）",
+			}
+		}
+		return explicit, nil
+	}
+	list, err := rt.api.ListTicketsFiltered(ctx, vulnhub.TicketListFilter{
+		ProjectID: projectID, TargetType: "vuln", Status: "open,answered", Page: 1, PageSize: 100,
+	})
+	if err != nil {
+		return "", rt.remoteError(ctx, err, "list_retest_tickets")
+	}
+	var candidates []vulnhub.Ticket
+	if list != nil {
+		for _, t := range list.Items {
+			if strings.EqualFold(strings.TrimSpace(t.TargetType), "vuln") && strings.TrimSpace(t.TargetID) == vulnID {
+				candidates = append(candidates, t)
+			}
+		}
+	}
+	if len(candidates) == 0 {
+		return "", &vulnhubRetestError{
+			Status: http.StatusConflict, Code: "RETEST_TICKET_REQUIRED",
+			Message: "复测须经复测工单回调透传（平台白名单不含 POST /vulns/:id/retests）；未找到该漏洞的活跃工单，请先在峰巢平台创建复测工单，或在请求中提供 ticketId",
+		}
+	}
+	limit := len(candidates)
+	if limit > 5 {
+		limit = 5
+	}
+	for i := 0; i < limit; i++ {
+		detail, derr := rt.api.GetTicketDetail(ctx, candidates[i].ID)
+		if derr == nil && detail != nil && detail.IsRetest() {
+			return candidates[i].ID, nil
+		}
+	}
+	return candidates[0].ID, nil
+}
+
+// parseRetestCallbackReceipt extracts the retest receipt fields from the
+// callback response (top-level or nested under "retest"); missing fields stay
+// zero/nil and the caller falls back to the submitted payload's D100 values.
+func parseRetestCallbackReceipt(raw json.RawMessage) *vulnhub.PushRetestResult {
+	out := &vulnhub.PushRetestResult{}
+	if len(raw) == 0 || !json.Valid(raw) {
+		return out
+	}
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) != nil {
+		return out
+	}
+	src := m
+	if nested, ok := m["retest"]; ok {
+		var nm map[string]json.RawMessage
+		if json.Unmarshal(nested, &nm) == nil {
+			src = nm
+		}
+	}
+	if v, ok := src["retestId"]; ok {
+		_ = json.Unmarshal(v, &out.RetestID)
+	}
+	if v, ok := src["round"]; ok {
+		_ = json.Unmarshal(v, &out.Round)
+	}
+	if v, ok := src["vulnStatus"]; ok {
+		var s *string
+		if json.Unmarshal(v, &s) == nil {
+			out.VulnStatus = s
+		}
+	}
+	if v, ok := src["isFixed"]; ok {
+		var b *bool
+		if json.Unmarshal(v, &b) == nil {
+			out.IsFixed = b
+		}
+	}
+	return out
 }
 
 // TicketCallback sends one ticket callback. The finding's current mapped

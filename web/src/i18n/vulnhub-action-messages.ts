@@ -81,8 +81,8 @@ export const vulnhubActionMessages: Record<string, readonly [string, string]> = 
     "Create an async job for large batches.",
   ],
   "vulnhubAction.submit.bulkNotRecorded": [
-    "批量异步提交的结果不会写入本地提交映射与提交记录，请到峰巢查看最终结果，或稍后刷新作业。",
-    "Bulk async results are not written into the local submission mapping or records. Check the final results in VulnHub, or refresh the job later.",
+    "批量异步作业创建后，后端会把作业结果回写本地提交记录（含「批量」标记）；可到「峰巢同步」查看最终状态，或稍后刷新作业。",
+    "After a bulk async job is created, the backend writes its results back into local submission records (marked “Bulk”). Check final states under VulnHub Sync, or refresh the job later.",
   ],
   "vulnhubAction.submit.action": ["提交", "Submit"],
   "vulnhubAction.submit.actionSequential": ["开始逐条提交", "Submit sequentially"],

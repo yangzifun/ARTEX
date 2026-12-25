@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"sort"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/client/vulnhub"
 	"github.com/Autumn-27/artex/db"
@@ -22,7 +21,6 @@ import (
 type vulnhubTicketAPI interface {
 	ListTicketsFiltered(ctx context.Context, f vulnhub.TicketListFilter) (*vulnhub.TicketList, error)
 	GetTicketDetail(ctx context.Context, ticketID string) (*vulnhub.TicketDetail, error)
-	ReplyTicket(ctx context.Context, ticketID, body, visibility string) (*vulnhub.TicketReplyResult, error)
 }
 
 var _ vulnhubTicketAPI = (*vulnhub.Client)(nil)
@@ -383,58 +381,6 @@ func (ts *vulnhubTicketService) Detail(ctx context.Context, ticketID string) (*v
 		return nil, err
 	}
 	return detail, nil
-}
-
-// --- reply ---
-
-// Reply posts one author reply after validating the body and loading the
-// ticket (which enforces the project allowlist before any write).
-func (ts *vulnhubTicketService) Reply(ctx context.Context, ticketID, body, visibility string) (*vulnhub.TicketReplyResult, *vulnhub.TicketDetail, error) {
-	if err := ts.ensureConfigured(); err != nil {
-		return nil, nil, err
-	}
-	id := strings.TrimSpace(ticketID)
-	if id == "" {
-		return nil, nil, &vulnhubRetestError{Status: http.StatusBadRequest, Code: "TICKET_ID_REQUIRED", Message: "ticketId is required"}
-	}
-	if verr := validateVulnhubTicketReply(body, visibility); verr != nil {
-		return nil, nil, verr
-	}
-	detail, err := ts.Detail(ctx, id)
-	if err != nil {
-		return nil, nil, err
-	}
-	if herr := ts.checkWritable(ctx); herr != nil {
-		return nil, nil, herr
-	}
-	out, err := ts.ticketAPI.ReplyTicket(ctx, id, body, strings.ToLower(strings.TrimSpace(visibility)))
-	if err != nil {
-		return nil, nil, ts.remoteError(ctx, err, "reply_ticket")
-	}
-	if out == nil {
-		out = &vulnhub.TicketReplyResult{TicketID: id, Visibility: strings.ToLower(strings.TrimSpace(visibility)), Status: detail.Status}
-	}
-	return out, detail, nil
-}
-
-// validateVulnhubTicketReply mirrors TSF's reply validation: non-empty body
-// (≤8000 chars) and visibility public|internal.
-func validateVulnhubTicketReply(body, visibility string) *vulnhubRetestError {
-	invalid := func(msg, field string) *vulnhubRetestError {
-		details, _ := json.Marshal(map[string]any{"field": field})
-		return &vulnhubRetestError{Status: http.StatusBadRequest, Code: "TICKET_REPLY_INVALID", Message: msg, Details: string(details)}
-	}
-	if strings.TrimSpace(body) == "" {
-		return invalid("回复内容不能为空", "body")
-	}
-	if utf8.RuneCountInString(body) > vulnhub.TicketReplyMax {
-		return invalid(fmt.Sprintf("回复内容长度不能超过 %d", vulnhub.TicketReplyMax), "body")
-	}
-	vis := strings.ToLower(strings.TrimSpace(visibility))
-	if vis != "public" && vis != "internal" {
-		return invalid("visibility 仅支持 public / internal", "visibility")
-	}
-	return nil
 }
 
 // --- callback ---

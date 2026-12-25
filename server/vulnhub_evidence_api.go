@@ -27,9 +27,6 @@ func (s *Server) registerVulnhubEvidence(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/vulnhub/evidences", s.vulnhubEvidenceList)
 	mux.HandleFunc("POST /api/vulnhub/evidences", s.vulnhubEvidenceUpload)
 	mux.HandleFunc("GET /api/vulnhub/evidences/{id}", s.vulnhubEvidenceGet)
-	mux.HandleFunc("PATCH /api/vulnhub/evidences/{id}", s.vulnhubEvidenceUpdate)
-	mux.HandleFunc("POST /api/vulnhub/evidences/signed-url", s.vulnhubEvidenceSignedURLs)
-	mux.HandleFunc("POST /api/vulnhub/evidences/attach", s.vulnhubEvidenceAttach)
 	mux.HandleFunc("GET /api/vulnhub/vulns/{vulnId}/evidences", s.vulnhubVulnEvidences)
 }
 
@@ -43,18 +40,6 @@ func (s *Server) vulnhubEvidenceGet(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) vulnhubEvidenceUpload(w http.ResponseWriter, r *http.Request) {
 	s.handleVulnhubEvidenceUpload(w, r, s.newVulnhubEvidenceService)
-}
-
-func (s *Server) vulnhubEvidenceSignedURLs(w http.ResponseWriter, r *http.Request) {
-	s.handleVulnhubEvidenceSignedURLs(w, r, s.newVulnhubEvidenceService)
-}
-
-func (s *Server) vulnhubEvidenceAttach(w http.ResponseWriter, r *http.Request) {
-	s.handleVulnhubEvidenceAttach(w, r, s.newVulnhubEvidenceService)
-}
-
-func (s *Server) vulnhubEvidenceUpdate(w http.ResponseWriter, r *http.Request) {
-	s.handleVulnhubEvidenceUpdate(w, r, s.newVulnhubEvidenceService)
 }
 
 func (s *Server) vulnhubVulnEvidences(w http.ResponseWriter, r *http.Request) {
@@ -154,80 +139,6 @@ func (s *Server) handleVulnhubEvidenceUpload(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusCreated, body)
 }
 
-func (s *Server) handleVulnhubEvidenceSignedURLs(w http.ResponseWriter, r *http.Request, newES vulnhubEvidenceFactory) {
-	var req vulnhubEvidenceSignedURLRequest
-	if err := decodeVulnhubEvidenceBody(w, r, &req, 1<<20); err != nil {
-		writeVulnhubEvidenceError(w, err)
-		return
-	}
-	es, ok := vulnhubEvidenceOrUnavailable(w, newES)
-	if !ok {
-		return
-	}
-	out, err := es.SignedURLs(r.Context(), &req)
-	if err != nil {
-		writeVulnhubEvidenceError(w, err)
-		return
-	}
-	body := map[string]any{"ok": true, "items": out.Items, "total": len(out.Items)}
-	if len(out.ProjectIDs) > 0 {
-		body["project_ids"] = out.ProjectIDs
-	}
-	writeJSON(w, http.StatusOK, body)
-}
-
-func (s *Server) handleVulnhubEvidenceAttach(w http.ResponseWriter, r *http.Request, newES vulnhubEvidenceFactory) {
-	var req vulnhubEvidenceAttachRequest
-	if err := decodeVulnhubEvidenceBody(w, r, &req, 1<<20); err != nil {
-		writeVulnhubEvidenceError(w, err)
-		return
-	}
-	es, ok := vulnhubEvidenceOrUnavailable(w, newES)
-	if !ok {
-		return
-	}
-	out, err := es.Attach(r.Context(), &req)
-	if err != nil {
-		writeVulnhubEvidenceError(w, err)
-		return
-	}
-	body := map[string]any{
-		"ok": true, "targetType": out.TargetType, "targetId": out.TargetID,
-		"evidenceId": out.EvidenceID, "project_id": out.ProjectID,
-	}
-	if len(out.Response) > 0 {
-		if json.Valid(out.Response) {
-			body["response"] = json.RawMessage(out.Response)
-		} else {
-			body["response"] = string(out.Response)
-		}
-	}
-	writeJSON(w, http.StatusOK, body)
-}
-
-func (s *Server) handleVulnhubEvidenceUpdate(w http.ResponseWriter, r *http.Request, newES vulnhubEvidenceFactory) {
-	id := strings.TrimSpace(r.PathValue("id"))
-	if id == "" {
-		writeVulnhubEvidenceError(w, vulnhubEvidenceBadRequest("EVIDENCE_ID_REQUIRED", "evidenceId is required"))
-		return
-	}
-	var req vulnhubEvidenceUpdateRequest
-	if err := decodeVulnhubEvidenceBody(w, r, &req, 1<<20); err != nil {
-		writeVulnhubEvidenceError(w, err)
-		return
-	}
-	es, ok := vulnhubEvidenceOrUnavailable(w, newES)
-	if !ok {
-		return
-	}
-	ev, err := es.Update(r.Context(), id, &req)
-	if err != nil {
-		writeVulnhubEvidenceError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "project_id": ev.ProjectID, "evidence": ev})
-}
-
 // --- shared handler helpers ---
 
 func vulnhubEvidenceOrUnavailable(w http.ResponseWriter, newES vulnhubEvidenceFactory) (*vulnhubEvidenceService, bool) {
@@ -324,6 +235,7 @@ func (s *Server) newVulnhubEvidenceService() (*vulnhubEvidenceService, error) {
 	cli, err := vulnhub.New(vulnhub.Options{
 		BaseURL: cfg.BaseURL, APIKey: cfg.APIKey, AuthHeader: cfg.AuthHeader,
 		Timeout: timeout, UserAgent: "artex/" + BuildVersion,
+		Proxy: cfg.Proxy,
 	})
 	if err != nil {
 		return nil, err

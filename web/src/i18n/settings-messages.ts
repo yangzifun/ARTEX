@@ -930,8 +930,8 @@ export const settingsMessages = {
   "settings.category.vulnhub": ["峰巢对接", "VulnHub integration"],
   "settings.category.vulnhubHint": ["峰巢连接与密钥", "VulnHub connection and key"],
   "settings.keywords.vulnhub": [
-    "峰巢 对接 VulnHub API 密钥 连接 心跳 测试连接",
-    "vulnhub fengchao integration api key connection heartbeat test connection",
+    "峰巢 对接 VulnHub API 密钥 连接 心跳 测试连接 代理 出站代理 WAF 重试",
+    "vulnhub fengchao integration api key connection heartbeat test connection proxy outbound waf retry",
   ],
   "settings.vulnhub.title": ["峰巢对接", "VulnHub integration"],
   "settings.vulnhub.description": [
@@ -984,6 +984,23 @@ export const settingsMessages = {
   "settings.vulnhub.status.heartbeatVersion": ["心跳版本", "Heartbeat version"],
   "settings.vulnhub.status.lastSuccess": ["最近成功", "Last success"],
   "settings.vulnhub.status.lastAttempt": ["最近尝试", "Last attempt"],
+  "settings.vulnhub.status.proxy": ["出站代理", "Outbound proxy"],
+  "settings.vulnhub.status.proxyDirect": ["直连", "Direct"],
+  "settings.vulnhub.status.failureClass.challenge": ["WAF 挑战", "WAF challenge"],
+  "settings.vulnhub.status.failureClass.transport": ["传输故障", "Transport failure"],
+  "settings.vulnhub.status.failureClass.auth": ["鉴权", "Authentication"],
+  "settings.vulnhub.status.nextRetry": ["下次重试", "Next retry"],
+  "settings.vulnhub.status.retryDue": ["即将重试", "Retrying shortly"],
+  "settings.vulnhub.status.retryNow": ["立即重试", "Retry now"],
+  "settings.vulnhub.status.retrySuccess": [
+    "已重置退避并立即尝试一次心跳",
+    "Backoff reset; one heartbeat attempted immediately",
+  ],
+  "settings.vulnhub.status.wafTitle": ["WAF 人机挑战", "WAF human-verification challenge"],
+  "settings.vulnhub.status.wafBody": [
+    "平台 WAF 拦截了 ARTEX 请求（人机挑战）。需平台侧白名单/规则放行；客户端正以不超过 2 分钟的退避自动重试，不会熔断。",
+    "The platform WAF intercepted ARTEX requests with a human-verification challenge. Allowlisting or rule changes are needed on the platform side; the client retries automatically with backoff capped at 2 minutes and will not halt.",
+  ],
   "settings.vulnhub.status.scopeGuard": ["项目范围守卫", "Scope guard"],
   "settings.vulnhub.status.scopeGuardActive": [
     "已启用 · {{entries}} 条允许范围",
@@ -1066,6 +1083,15 @@ export const settingsMessages = {
   "settings.vulnhub.connection.instanceIdHelp": [
     "由峰巢中台生成并用于区分 ARTEX 实例的 clientKey（如 artex-xxxxxxxx），同时写入提交的 externalId；此处只读，请与中台保持一致。",
     "The platform-generated clientKey that identifies this ARTEX instance (e.g. artex-xxxxxxxx) and is written into submission externalIds. Read-only here; keep it consistent with VulnHub.",
+  ],
+  "settings.vulnhub.connection.proxy": ["出站代理（可选）", "Outbound proxy (optional)"],
+  "settings.vulnhub.connection.proxyPlaceholder": [
+    "http://127.0.0.1:8080 / socks5://user:pass@host:1080",
+    "http://127.0.0.1:8080 / socks5://user:pass@host:1080",
+  ],
+  "settings.vulnhub.connection.proxyHelp": [
+    "默认直连，不继承环境变量 HTTP(S)_PROXY。支持 http/https/socks5/socks5h，可带账号密码；账密不回显，修改时请重新填写完整地址，留空并保存则清除代理改直连。保存后重启 ARTEX 生效。",
+    "Direct connection by default; environment HTTP(S)_PROXY variables are not inherited. Supports http/https/socks5/socks5h with optional credentials. Credentials are never echoed — re-enter the full proxy URL when editing; leave blank and save to clear the proxy. Restart ARTEX after saving.",
   ],
   "settings.vulnhub.connection.envTitle": ["环境变量覆盖", "Environment overrides"],
   "settings.vulnhub.connection.envWarning": [
@@ -1150,8 +1176,8 @@ export const settingsMessages = {
   ],
   "settings.vulnhub.blockNewInRetest.label": ["复测期禁止新发现", "Block new findings during retest"],
   "settings.vulnhub.blockNewInRetest.help": [
-    "项目处于复测阶段时，本地拒绝入库新的漏洞，仅允许补充已有漏洞的复测结果（默认开启）。",
-    "While a project is in the retest phase, reject new findings locally and only allow retest results for existing findings (enabled by default).",
+    "平台已放宽复测期新发现（D26）：默认放行；仅当需要本地收紧时开启。开启后，项目处于复测阶段时本地拒绝入库新的漏洞，仅允许补充已有漏洞的复测结果。",
+    "The platform now allows new findings during retest (D26): allowed by default; enable only to tighten locally. When enabled, new findings are rejected locally while a project is in the retest phase and only retest results for existing findings are accepted.",
   ],
   "settings.vulnhub.bulkAsync.label": ["批量异步提交", "Asynchronous bulk submission"],
   "settings.vulnhub.bulkAsync.help": [
@@ -1183,6 +1209,10 @@ export const settingsMessages = {
   "settings.vulnhub.validation.instanceIdTooLong": [
     "实例标识不能超过 200 个字符",
     "Instance ID must be 200 characters or fewer",
+  ],
+  "settings.vulnhub.validation.proxyInvalid": [
+    "出站代理必须是有效的 http/https/socks5/socks5h 地址",
+    "The outbound proxy must be a valid http/https/socks5/socks5h URL",
   ],
   "settings.vulnhub.validation.timeout": [
     "请求超时必须是 1–300 之间的整数",

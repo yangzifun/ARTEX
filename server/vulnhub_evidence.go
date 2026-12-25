@@ -14,7 +14,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -27,8 +26,10 @@ import (
 )
 
 // Evidence center limits. They mirror the TSF workbench evidence service
-// (15 MiB decoded payload, list page size ≤100, signed-url batch ≤200) and the
-// platform's own limits (MAX_UPLOAD_MB default 20 MB, filename 255, caption 500).
+// (15 MiB decoded payload, list page size ≤100) and the platform's own limits
+// (MAX_UPLOAD_MB default 20 MB, filename 255, caption 500). The signed-url /
+// attach / caption-update write limits were removed in v19 together with the
+// out-of-whitelist write routes.
 const (
 	maxVulnhubEvidenceDecodedBytes = 15 << 20 // 15 MiB decoded evidence payload
 	maxVulnhubEvidenceRequestBody  = 24 << 20 // base64 + JSON envelope (15 MiB decodes to 20 MiB base64)
@@ -38,11 +39,7 @@ const (
 	maxVulnhubEvidenceCaptionLen   = 500
 	maxVulnhubEvidenceKindLen      = 64
 	maxVulnhubEvidenceQueryLen     = 500
-	maxVulnhubEvidencePathLen      = 512
 	maxVulnhubEvidenceIDLen        = 128
-	maxVulnhubEvidenceRelPathLen   = 600
-	maxVulnhubEvidenceSegments     = 8
-	maxVulnhubEvidenceSegmentLen   = 160
 )
 
 // vulnhubEvidenceError is the structured error surfaced by the evidence
@@ -86,9 +83,6 @@ type vulnhubEvidenceAPI interface {
 	ListEvidences(ctx context.Context, projectID string, f vulnhub.ListEvidencesFilter) (*vulnhub.EvidenceList, error)
 	GetEvidence(ctx context.Context, evidenceID string) (*vulnhub.EvidenceDetail, error)
 	ListVulnEvidences(ctx context.Context, vulnID string) (*vulnhub.EvidenceList, error)
-	SignedEvidenceURLs(ctx context.Context, in vulnhub.SignedEvidenceURLInput) (*vulnhub.SignedEvidenceURLResult, error)
-	AttachEvidence(ctx context.Context, targetType, targetID string, in vulnhub.AttachEvidenceInput) (json.RawMessage, error)
-	UpdateEvidence(ctx context.Context, evidenceID string, in vulnhub.UpdateEvidenceInput) (*vulnhub.EvidenceDetail, error)
 	GetEvidenceTarget(ctx context.Context, targetType, targetID string) (*vulnhub.EvidenceTarget, error)
 	UploadEvidence(ctx context.Context, projectID string, in vulnhub.EvidenceUpload, opts ...vulnhub.CallOption) (*vulnhub.Evidence, error)
 }
@@ -200,35 +194,6 @@ type vulnhubEvidenceUploadOutcome struct {
 	Items      []*vulnhub.EvidenceDetail
 }
 
-type vulnhubEvidenceSignedURLRequest struct {
-	Paths       []string `json:"paths"`
-	EvidenceIDs []string `json:"evidenceIds"`
-}
-
-type vulnhubEvidenceSignedURLOutcome struct {
-	Items      []vulnhub.SignedEvidenceURL
-	ProjectIDs []string
-}
-
-type vulnhubEvidenceAttachRequest struct {
-	TargetType string `json:"targetType"`
-	TargetID   string `json:"targetId"`
-	EvidenceID string `json:"evidenceId"`
-	SortOrder  *int   `json:"sortOrder"`
-}
-
-type vulnhubEvidenceAttachOutcome struct {
-	TargetType string
-	TargetID   string
-	EvidenceID string
-	ProjectID  string
-	Response   json.RawMessage
-}
-
-type vulnhubEvidenceUpdateRequest struct {
-	Caption *string `json:"caption"`
-}
-
 // vulnhubEvidenceService implements the TSF-parity evidence center on top of
 // the VulnHub SDK. Like the submitter/retester it is independent of Server so
 // tests can drive it with a fake API/store/local reader and no PostgreSQL.
@@ -338,9 +303,9 @@ func (es *vulnhubEvidenceService) activeHalt(ctx context.Context) (*db.VulnhubHa
 	return halt, nil
 }
 
-// checkWritable blocks evidence writes (upload/attach/update) while the 401
-// halt is active. Reads keep the submitter/retester convention and are not
-// pre-blocked; a revoked key surfaces as the regular 502 + halted error.
+// checkWritable blocks evidence writes (upload) while the 401 halt is active.
+// Reads keep the submitter/retester convention and are not pre-blocked; a
+// revoked key surfaces as the regular 502 + halted error.
 func (es *vulnhubEvidenceService) checkWritable(ctx context.Context) error {
 	halt, err := es.activeHalt(ctx)
 	if err != nil {
@@ -517,7 +482,7 @@ func (es *vulnhubEvidenceService) List(ctx context.Context, q vulnhubEvidenceLis
 }
 
 // checkEvidenceOwnership verifies a platform evidence view carries an allowed
-// owning project. It is applied to every by-id read and write.
+// owning project. It is applied to every by-id read.
 func (es *vulnhubEvidenceService) checkEvidenceOwnership(ev *vulnhub.EvidenceDetail) error {
 	if ev == nil || strings.TrimSpace(ev.ID) == "" {
 		return &vulnhubEvidenceError{Status: http.StatusBadGateway, Code: "VULNHUB_INVALID_RESPONSE", Message: "平台返回了无法识别的证据详情"}
@@ -1115,325 +1080,6 @@ func parseVulnhubEvidenceFindingID(raw json.RawMessage) (*int64, error) {
 	return nil, vulnhubEvidenceBadRequest("BAD_FINDING_ID", "findingId 必须为正整数")
 }
 
-// --- signed URLs ---
-
-// SignedURLs validates paths/evidenceIds against the local project allowlist
-// before calling the platform's bulk signed-url endpoint. Unknown evidence ids
-// are ignored (platform semantics); a known id/path owned by a non-allowlisted
-// project rejects the whole batch with 403. Relative `/uploads/...` URLs are
-// resolved against the platform origin so ARTEX clients can open them directly.
-func (es *vulnhubEvidenceService) SignedURLs(ctx context.Context, req *vulnhubEvidenceSignedURLRequest) (*vulnhubEvidenceSignedURLOutcome, error) {
-	if req == nil {
-		return nil, vulnhubEvidenceBadRequest("BAD_JSON", "request body is required")
-	}
-	if err := es.ensureConfigured(); err != nil {
-		return nil, err
-	}
-	paths := make([]string, 0, len(req.Paths))
-	for i, raw := range req.Paths {
-		p := strings.TrimSpace(raw)
-		if p == "" {
-			return nil, vulnhubEvidenceBadRequest("EVIDENCE_PATH_INVALID", fmt.Sprintf("paths[%d] 不能为空", i))
-		}
-		if utf8.RuneCountInString(p) > maxVulnhubEvidencePathLen {
-			return nil, vulnhubEvidenceBadRequest("EVIDENCE_PATH_INVALID", fmt.Sprintf("paths[%d] 长度不能超过 %d", i, maxVulnhubEvidencePathLen))
-		}
-		paths = append(paths, p)
-	}
-	ids := make([]string, 0, len(req.EvidenceIDs))
-	for i, raw := range req.EvidenceIDs {
-		id := strings.TrimSpace(raw)
-		if id == "" {
-			return nil, vulnhubEvidenceBadRequest("EVIDENCE_ID_INVALID", fmt.Sprintf("evidenceIds[%d] 不能为空", i))
-		}
-		if utf8.RuneCountInString(id) > 64 {
-			return nil, vulnhubEvidenceBadRequest("EVIDENCE_ID_INVALID", fmt.Sprintf("evidenceIds[%d] 长度不能超过 64", i))
-		}
-		ids = append(ids, id)
-	}
-	if len(paths)+len(ids) == 0 {
-		return nil, vulnhubEvidenceBadRequest("EVIDENCE_SIGNED_URL_INPUT_REQUIRED", "paths 与 evidenceIds 至少提供一个非空数组")
-	}
-	if len(paths)+len(ids) > vulnhub.MaxSignedEvidenceURLs {
-		return nil, vulnhubEvidenceBadRequest("EVIDENCE_SIGNED_URL_TOO_MANY", fmt.Sprintf("paths 与 evidenceIds 合计不能超过 %d 条", vulnhub.MaxSignedEvidenceURLs))
-	}
-
-	projectSet := map[string]struct{}{}
-	for _, p := range paths {
-		rel, ok := normalizeVulnhubEvidenceUploadPath(p)
-		if !ok {
-			return nil, vulnhubEvidenceBadRequest("EVIDENCE_PATH_INVALID", "非法上传路径（仅允许 /uploads/ 下的规范化相对路径）: "+truncateVulnhubEvidenceText(p, 80))
-		}
-		pid, ok := vulnhubEvidencePathProject(rel)
-		if !ok {
-			return nil, vulnhubEvidenceBadRequest("EVIDENCE_PATH_INVALID", "无法识别上传路径所属项目: "+truncateVulnhubEvidenceText(p, 80))
-		}
-		if pid == "" {
-			continue // logos/...: organization logo, authorized by the platform's org visibility
-		}
-		if !es.projectAllowed(pid) {
-			return nil, &vulnhubEvidenceError{Status: http.StatusForbidden, Code: "ARTEX_PROJECT_DENIED", Message: "路径所属项目不在 vulnhub.projectIds 授权列表中"}
-		}
-		projectSet[pid] = struct{}{}
-	}
-	for _, id := range uniqueVulnhubEvidenceStrings(ids) {
-		detail, gerr := es.api.GetEvidence(ctx, id)
-		if gerr != nil {
-			if vulnhub.IsNotFound(gerr) {
-				continue // unknown evidence id: platform ignores it, do not sign
-			}
-			return nil, es.remoteError(ctx, gerr, "EVIDENCE_NOT_FOUND")
-		}
-		if detail == nil || strings.TrimSpace(detail.ID) == "" {
-			continue // unknown id
-		}
-		pid := strings.TrimSpace(detail.ProjectID)
-		if pid == "" {
-			return nil, &vulnhubEvidenceError{Status: http.StatusBadGateway, Code: "VULNHUB_INVALID_RESPONSE", Message: "平台证据详情缺少 projectId，无法校验签名项目归属"}
-		}
-		if !es.projectAllowed(pid) {
-			return nil, &vulnhubEvidenceError{Status: http.StatusForbidden, Code: "ARTEX_PROJECT_DENIED", Message: "证据所属项目不在 vulnhub.projectIds 授权列表中"}
-		}
-		projectSet[pid] = struct{}{}
-	}
-
-	out, err := es.api.SignedEvidenceURLs(ctx, vulnhub.SignedEvidenceURLInput{Paths: paths, EvidenceIDs: ids})
-	if err != nil {
-		return nil, es.remoteError(ctx, err, "EVIDENCE_NOT_FOUND")
-	}
-	if out == nil {
-		out = &vulnhub.SignedEvidenceURLResult{}
-	}
-	base := vulnhubPlatformUploadBase(es.cfg.BaseURL)
-	items := make([]vulnhub.SignedEvidenceURL, 0, len(out.Items))
-	for _, it := range out.Items {
-		if strings.HasPrefix(it.URL, "/") && base != "" {
-			it.RelativeURL = it.URL
-			it.URL = base + it.URL
-		}
-		items = append(items, it)
-	}
-	projectIDs := make([]string, 0, len(projectSet))
-	for pid := range projectSet {
-		projectIDs = append(projectIDs, pid)
-	}
-	sort.Strings(projectIDs)
-	return &vulnhubEvidenceSignedURLOutcome{Items: items, ProjectIDs: projectIDs}, nil
-}
-
-// vulnhubPlatformUploadBase turns a VulnHub API base URL (…/api/v1) into the
-// origin/path prefix that serves /uploads. TSF resolves signed URLs against the
-// platform base for the same reason: the browser loads them from the workbench
-// origin, where /uploads is not served.
-func vulnhubPlatformUploadBase(baseURL string) string {
-	raw := strings.TrimSpace(baseURL)
-	if raw == "" {
-		return ""
-	}
-	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
-		return ""
-	}
-	p := strings.TrimRight(u.Path, "/")
-	p = strings.TrimSuffix(p, "/api/v1")
-	u.Path = p
-	u.RawPath = ""
-	u.RawQuery = ""
-	u.Fragment = ""
-	return strings.TrimRight(u.String(), "/")
-}
-
-// normalizeVulnhubEvidenceUploadPath mirrors the platform's upload path
-// normalization (common/evidence-sign.ts): strips /uploads/, decodes once,
-// rejects traversal/control characters/absolute URLs and caps length/depth.
-func normalizeVulnhubEvidenceUploadPath(raw string) (string, bool) {
-	s := strings.TrimSpace(raw)
-	if s == "" || len(s) > maxVulnhubEvidenceRelPathLen {
-		return "", false
-	}
-	if i := strings.IndexAny(s, "?#"); i >= 0 {
-		s = s[:i]
-	}
-	if s == "" {
-		return "", false
-	}
-	decoded, err := url.PathUnescape(s)
-	if err != nil {
-		return "", false
-	}
-	s = decoded
-	if hasVulnhubEvidenceScheme(s) {
-		return "", false
-	}
-	if strings.Contains(s, "\\") {
-		return "", false
-	}
-	s = strings.TrimLeft(s, "/")
-	s = strings.TrimPrefix(s, "uploads/")
-	if s == "" || strings.HasSuffix(s, "/") {
-		return "", false
-	}
-	segments := strings.Split(s, "/")
-	if len(segments) == 0 || len(segments) > maxVulnhubEvidenceSegments {
-		return "", false
-	}
-	for _, seg := range segments {
-		if seg == "" || seg == "." || seg == ".." || strings.HasPrefix(seg, ".") || len(seg) > maxVulnhubEvidenceSegmentLen {
-			return "", false
-		}
-		for _, r := range seg {
-			if r < 0x20 || r == 0x7f || r == '/' || r == '\\' || r == '?' || r == '#' || r == '%' {
-				return "", false
-			}
-		}
-	}
-	return strings.Join(segments, "/"), true
-}
-
-func hasVulnhubEvidenceScheme(s string) bool {
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c == ':' {
-			return i > 0 && i+2 < len(s) && s[i+1] == '/' && s[i+2] == '/'
-		}
-		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '+' || c == '-' || c == '.') {
-			return false
-		}
-	}
-	return false
-}
-
-// vulnhubEvidencePathProject returns the project id embedded in a normalized
-// upload path ({org}/{project}/…). logos/… are organization logos and return
-// ("", true) (no project scope). A path without the org/project prefix is
-// rejected locally instead of being passed through unchecked.
-func vulnhubEvidencePathProject(rel string) (string, bool) {
-	if strings.HasPrefix(rel, "logos/") {
-		return "", true
-	}
-	segments := strings.Split(rel, "/")
-	if len(segments) < 3 || segments[0] == "" || segments[1] == "" {
-		return "", false
-	}
-	return segments[1], true
-}
-
-// --- attach ---
-
-// Attach links an existing evidence item to a vuln or chain. Both the evidence
-// and the target's project are checked against the allowlist; they must also
-// belong to the same project (the platform enforces this too). The platform
-// response is returned verbatim inside the receipt.
-func (es *vulnhubEvidenceService) Attach(ctx context.Context, req *vulnhubEvidenceAttachRequest) (*vulnhubEvidenceAttachOutcome, error) {
-	if req == nil {
-		return nil, vulnhubEvidenceBadRequest("BAD_JSON", "request body is required")
-	}
-	if err := es.ensureConfigured(); err != nil {
-		return nil, err
-	}
-	tt := strings.ToLower(strings.TrimSpace(req.TargetType))
-	if tt != "vuln" && tt != "chain" {
-		return nil, vulnhubEvidenceBadRequest("TARGET_TYPE_INVALID", "targetType 只能是 vuln 或 chain")
-	}
-	tid, ok := normalizeVulnhubEvidenceID(req.TargetID)
-	if !ok {
-		return nil, vulnhubEvidenceBadRequest("TARGET_ID_REQUIRED", "targetId is required")
-	}
-	eid, ok := normalizeVulnhubEvidenceID(req.EvidenceID)
-	if !ok {
-		return nil, vulnhubEvidenceBadRequest("EVIDENCE_ID_REQUIRED", "evidenceId is required")
-	}
-	if req.SortOrder != nil && *req.SortOrder < 0 {
-		return nil, vulnhubEvidenceBadRequest("SORT_ORDER_INVALID", "sortOrder 必须为非负整数")
-	}
-	if err := es.checkWritable(ctx); err != nil {
-		return nil, err
-	}
-	ev, err := es.api.GetEvidence(ctx, eid)
-	if err != nil {
-		return nil, es.remoteError(ctx, err, "EVIDENCE_NOT_FOUND")
-	}
-	if err := es.checkEvidenceOwnership(ev); err != nil {
-		return nil, err
-	}
-	target, terr := es.api.GetEvidenceTarget(ctx, tt, tid)
-	if terr != nil {
-		return nil, es.remoteError(ctx, terr, vulnhubEvidenceTargetNotFoundCode(tt))
-	}
-	if target == nil {
-		return nil, &vulnhubEvidenceError{Status: http.StatusBadGateway, Code: "VULNHUB_INVALID_RESPONSE", Message: "平台未返回目标所属项目，无法校验项目归属"}
-	}
-	if err := es.assertProjectAllowed(target.ProjectID, "目标"); err != nil {
-		return nil, err
-	}
-	if strings.TrimSpace(target.ProjectID) != strings.TrimSpace(ev.ProjectID) {
-		return nil, vulnhubEvidenceBadRequest("EVIDENCE_PROJECT_MISMATCH", "该证据不属于目标所在项目，无法关联")
-	}
-	in := vulnhub.AttachEvidenceInput{EvidenceID: eid}
-	if tt == "vuln" {
-		in.SortOrder = req.SortOrder
-	}
-	raw, aerr := es.api.AttachEvidence(ctx, tt, tid, in)
-	if aerr != nil {
-		return nil, es.remoteError(ctx, aerr, vulnhubEvidenceTargetNotFoundCode(tt))
-	}
-	return &vulnhubEvidenceAttachOutcome{
-		TargetType: tt, TargetID: tid, EvidenceID: eid,
-		ProjectID: strings.TrimSpace(target.ProjectID), Response: raw,
-	}, nil
-}
-
-func vulnhubEvidenceTargetNotFoundCode(targetType string) string {
-	if targetType == "chain" {
-		return "CHAIN_NOT_FOUND"
-	}
-	return "VULN_NOT_FOUND"
-}
-
-// --- update ---
-
-// Update changes an evidence item's caption after verifying ownership and the
-// halt state. File content/filename/kind remain immutable on the platform.
-func (es *vulnhubEvidenceService) Update(ctx context.Context, evidenceID string, req *vulnhubEvidenceUpdateRequest) (*vulnhub.EvidenceDetail, error) {
-	if err := es.ensureConfigured(); err != nil {
-		return nil, err
-	}
-	id, ok := normalizeVulnhubEvidenceID(evidenceID)
-	if !ok {
-		return nil, vulnhubEvidenceBadRequest("EVIDENCE_ID_REQUIRED", "evidenceId is required")
-	}
-	if req == nil {
-		req = &vulnhubEvidenceUpdateRequest{}
-	}
-	if req.Caption != nil && utf8.RuneCountInString(*req.Caption) > maxVulnhubEvidenceCaptionLen {
-		return nil, vulnhubEvidenceBadRequest("EVIDENCE_CAPTION_INVALID", fmt.Sprintf("caption 长度不能超过 %d", maxVulnhubEvidenceCaptionLen))
-	}
-	if err := es.checkWritable(ctx); err != nil {
-		return nil, err
-	}
-	ev, err := es.api.GetEvidence(ctx, id)
-	if err != nil {
-		return nil, es.remoteError(ctx, err, "EVIDENCE_NOT_FOUND")
-	}
-	if err := es.checkEvidenceOwnership(ev); err != nil {
-		return nil, err
-	}
-	out, uerr := es.api.UpdateEvidence(ctx, id, vulnhub.UpdateEvidenceInput{Caption: req.Caption})
-	if uerr != nil {
-		return nil, es.remoteError(ctx, uerr, "EVIDENCE_NOT_FOUND")
-	}
-	if out == nil {
-		return nil, &vulnhubEvidenceError{Status: http.StatusBadGateway, Code: "VULNHUB_INVALID_RESPONSE", Message: "平台更新证据未返回内容"}
-	}
-	if strings.TrimSpace(out.ID) == "" {
-		out.ID = id
-	}
-	if strings.TrimSpace(out.ProjectID) == "" {
-		out.ProjectID = ev.ProjectID
-	}
-	return out, nil
-}
-
 // --- small helpers ---
 
 func normalizeVulnhubEvidenceID(raw string) (string, bool) {
@@ -1447,24 +1093,4 @@ func normalizeVulnhubEvidenceID(raw string) (string, bool) {
 		}
 	}
 	return s, true
-}
-
-func uniqueVulnhubEvidenceStrings(in []string) []string {
-	seen := make(map[string]struct{}, len(in))
-	out := make([]string, 0, len(in))
-	for _, s := range in {
-		if _, ok := seen[s]; ok {
-			continue
-		}
-		seen[s] = struct{}{}
-		out = append(out, s)
-	}
-	return out
-}
-
-func truncateVulnhubEvidenceText(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "…"
 }

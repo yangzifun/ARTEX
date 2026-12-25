@@ -119,6 +119,7 @@ func (s *Server) handleVulnhubRetestFinding(w http.ResponseWriter, r *http.Reque
 		"ok": true, "finding_id": out.FindingID, "project_id": out.ProjectID,
 		"vuln_id": out.VulnID, "result": out.Result, "retest": out.Retest,
 		"vuln_status": out.VulnStatus, "is_fixed": out.IsFixed, "gate": out.Gate,
+		"ticket_id": out.TicketID, "via": "ticket_callback",
 	}
 	if out.Retest != nil {
 		body["retest_id"] = out.Retest.RetestID

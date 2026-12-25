@@ -69,10 +69,6 @@ func (f *fakeVulnhubAPI) PushVuln(_ context.Context, _ string, in vulnhub.PushVu
 	return &vulnhub.Vuln{ID: "v1", Code: "R-01", ExternalID: in.ExternalID, Dedup: "created"}, nil
 }
 
-func (f *fakeVulnhubAPI) ValidateVuln(_ context.Context, _ string, _ vulnhub.PushVulnInput, _ ...vulnhub.CallOption) (*vulnhub.ValidationResult, error) {
-	return &vulnhub.ValidationResult{}, nil
-}
-
 func (f *fakeVulnhubAPI) Status(_ context.Context) (*vulnhub.Actor, error) {
 	return &vulnhub.Actor{Type: "token", Name: "fake"}, nil
 }

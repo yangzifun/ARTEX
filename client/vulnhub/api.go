@@ -20,16 +20,6 @@ func vulnPath(vulnID, suffix string) string {
 	return "/vulns/" + url.PathEscape(strings.TrimSpace(vulnID)) + suffix
 }
 
-// ValidateVuln performs the platform's dry-run completeness check. It is a
-// read-only call (no record is created).
-func (c *Client) ValidateVuln(ctx context.Context, projectID string, in PushVulnInput, opts ...CallOption) (*ValidationResult, error) {
-	var out ValidationResult
-	if err := c.writeJSON(ctx, http.MethodPost, projectPath(projectID, "/vulns/validate"), in, &out, true, opts...); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
 // PushVuln creates a vulnerability or upserts the existing record matched by
 // externalId. It is safe to retry: the platform is idempotent on externalId.
 func (c *Client) PushVuln(ctx context.Context, projectID string, in PushVulnInput, opts ...CallOption) (*Vuln, error) {
@@ -147,21 +137,14 @@ func (c *Client) Status(ctx context.Context) (*Actor, error) {
 	}, nil
 }
 
-// PushChain creates or updates an attack chain (idempotent on externalId).
-func (c *Client) PushChain(ctx context.Context, projectID string, in PushChainInput, opts ...CallOption) (*Chain, error) {
-	var out Chain
-	if err := c.writeJSON(ctx, http.MethodPost, projectPath(projectID, "/chains"), in, &out, true, opts...); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
 // PushVulnBulkAsync enqueues a bulk vulnerability submission (≤2000 rows per
 // request; the server chunks into 100-row jobs). batchKey makes the submit
 // idempotent. The call is retried because the server deduplicates by batchKey.
-func (c *Client) PushVulnBulkAsync(ctx context.Context, projectID string, in BulkAsyncInput) (*Job, error) {
+// opts carries the same X-ARTEX-Verification monitoring header as single
+// submission (v19, P2-6).
+func (c *Client) PushVulnBulkAsync(ctx context.Context, projectID string, in BulkAsyncInput, opts ...CallOption) (*Job, error) {
 	var out Job
-	if err := c.writeJSON(ctx, http.MethodPost, projectPath(projectID, "/vulns/bulk-async"), in, &out, true); err != nil {
+	if err := c.writeJSON(ctx, http.MethodPost, projectPath(projectID, "/vulns/bulk-async"), in, &out, true, opts...); err != nil {
 		return nil, err
 	}
 	if out.JobID == "" {
@@ -218,43 +201,6 @@ func (c *Client) ListRetests(ctx context.Context, vulnID string) ([]Retest, erro
 		return nil, err
 	}
 	return out.Items, nil
-}
-
-// PushRetest records one retest round. It is sent exactly once: the server
-// allocates the round number and a blind retry could open a second round.
-func (c *Client) PushRetest(ctx context.Context, vulnID string, in PushRetestInput) (*PushRetestResult, error) {
-	var out PushRetestResult
-	if err := c.writeJSON(ctx, http.MethodPost, vulnPath(vulnID, "/retests"), in, &out, false); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-// ListTickets lists report tickets, optionally filtered by project and
-// statuses (comma separated, e.g. "open,answered").
-func (c *Client) ListTickets(ctx context.Context, projectID, statuses string) (*TicketList, error) {
-	q := url.Values{}
-	if projectID != "" {
-		q.Set("projectId", projectID)
-	}
-	if statuses == "" {
-		statuses = "open,answered"
-	}
-	q.Set("status", statuses)
-	var out TicketList
-	if err := c.getJSON(ctx, "/report-tickets", q, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-// GetTicket fetches one report ticket.
-func (c *Client) GetTicket(ctx context.Context, ticketID string) (*Ticket, error) {
-	var out Ticket
-	if err := c.getJSON(ctx, "/report-tickets/"+url.PathEscape(strings.TrimSpace(ticketID)), nil, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
 }
 
 // CallbackTicket supplies missing material through the ticket callback. This

@@ -71,10 +71,17 @@ func vulnhubSubmitRetryable(err error) bool {
 	if errors.Is(err, context.Canceled) {
 		return false
 	}
+	// Classified WAF challenges are transport-class: always retryable.
+	if vulnhub.IsWAFChallenge(err) {
+		return true
+	}
 	var se *vulnhubSubmitError
 	if errors.As(err, &se) {
 		if se.Halted {
 			return false
+		}
+		if se.Code == vulnhub.CodeWAFChallenge {
+			return true
 		}
 		// A WAF challenge can surface as HTTP 403 with an HTML body and get
 		// labelled ARTEX_PROJECT_DENIED by the generic 403 branch. Detect the
@@ -105,6 +112,9 @@ func vulnhubSubmitRetryable(err error) bool {
 func vulnhubSubmitRetryableCause(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) {
 		return false
+	}
+	if vulnhub.IsWAFChallenge(err) {
+		return true
 	}
 	if vulnhubErrorLooksLikeHTMLChallenge(err) {
 		return true
@@ -189,6 +199,10 @@ func vulnhubFailedSubmissionRetryable(sub *db.VulnhubSubmission) bool {
 		return false
 	}
 	code := strings.ToUpper(strings.TrimSpace(sub.LastErrorCode))
+	// Classified WAF challenge (v19): transport-class, retried by the sweeper.
+	if code == vulnhub.CodeWAFChallenge {
+		return true
+	}
 	// WAF/SafeLine HTML challenge pages (including 403 with an HTML body) are
 	// transient and must be retried; the same text may be stored with an empty
 	// code when upload_evidence fails before Attempts is incremented.
@@ -307,7 +321,8 @@ func (s *Server) retryFailedVulnhubSubmissions(ctx context.Context) {
 		// can linger for a while, so allow up to 3 spaced rounds for those.
 		text := strings.ToLower(sub.LastError + " " + string(sub.Receipt))
 		maxRounds := 1
-		if strings.Contains(text, "<!doctype html") || strings.Contains(text, "<html") || strings.Contains(text, "safeline") || strings.Contains(text, "access too fast") {
+		if strings.EqualFold(sub.LastErrorCode, vulnhub.CodeWAFChallenge) ||
+			strings.Contains(text, "<!doctype html") || strings.Contains(text, "<html") || strings.Contains(text, "safeline") || strings.Contains(text, "access too fast") {
 			maxRounds = 3
 		}
 		rounds := 0

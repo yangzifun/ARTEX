@@ -2,7 +2,6 @@ package vulnhub
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"testing"
@@ -99,124 +98,19 @@ func TestEvidenceInputValidationNoHTTP(t *testing.T) {
 	if _, err := c.ListVulnEvidences(ctx, " "); err == nil {
 		t.Fatal("ListVulnEvidences with empty id must fail")
 	}
-	if _, err := c.SignedEvidenceURLs(ctx, SignedEvidenceURLInput{}); err == nil {
-		t.Fatal("SignedEvidenceURLs with no inputs must fail")
-	}
-	tooMany := make([]string, MaxSignedEvidenceURLs+1)
-	for i := range tooMany {
-		tooMany[i] = "/uploads/o1/p1/ab/x.png"
-	}
-	if _, err := c.SignedEvidenceURLs(ctx, SignedEvidenceURLInput{Paths: tooMany}); err == nil {
-		t.Fatal("SignedEvidenceURLs over the batch cap must fail")
-	}
-	if _, err := c.AttachEvidence(ctx, "vuln", "v1", AttachEvidenceInput{}); err == nil {
-		t.Fatal("AttachEvidence without evidenceId must fail")
-	}
-	if _, err := c.AttachEvidence(ctx, "nope", "v1", AttachEvidenceInput{EvidenceID: "e1"}); err == nil {
-		t.Fatal("AttachEvidence with bad targetType must fail")
-	}
 	if _, err := c.GetEvidenceTarget(ctx, "nope", "x"); err == nil {
 		t.Fatal("GetEvidenceTarget with bad targetType must fail")
-	}
-	if _, err := c.UpdateEvidence(ctx, " ", UpdateEvidenceInput{}); err == nil {
-		t.Fatal("UpdateEvidence with empty id must fail")
 	}
 	if calls != 0 {
 		t.Fatalf("validation made %d HTTP calls", calls)
 	}
 }
 
-func TestEvidenceSignedURLsBodyAndDecode(t *testing.T) {
-	var method, path string
-	var body map[string]any
-	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
-		method, path = r.Method, r.URL.Path
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		_, _ = w.Write([]byte(`{"items":[{"path":"/uploads/o1/p1/ab/x.png","url":"/uploads/o1/p1/ab/x.png?sig=abc&exp=1","expiresAt":"2026-12-23T12:05:00.000Z","evidenceId":"e1"}]}`))
-	})
-	res, err := c.SignedEvidenceURLs(context.Background(), SignedEvidenceURLInput{
-		Paths:       []string{"/uploads/o1/p1/ab/x.png"},
-		EvidenceIDs: []string{"e1"},
-	})
-	if err != nil {
-		t.Fatalf("SignedEvidenceURLs: %v", err)
-	}
-	if method != http.MethodPost || path != "/api/v1/evidences/signed-url" {
-		t.Fatalf("request = %s %s", method, path)
-	}
-	if len(res.Items) != 1 || res.Items[0].EvidenceID != "e1" || res.Items[0].ExpiresAt == "" || res.Items[0].URL == "" {
-		t.Fatalf("result = %+v", res)
-	}
-	if _, ok := body["paths"].([]any); !ok {
-		t.Fatalf("paths missing from body: %v", body)
-	}
-	if ids, ok := body["evidenceIds"].([]any); !ok || len(ids) != 1 || ids[0] != "e1" {
-		t.Fatalf("evidenceIds missing from body: %v", body)
-	}
-}
-
-func TestEvidenceAttachVulnAndChainRoutes(t *testing.T) {
-	type captured struct {
-		method, path string
-		body         map[string]any
-	}
-	var got []captured
-	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
-		var body map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		got = append(got, captured{method: r.Method, path: r.URL.Path, body: body})
-		switch r.URL.Path {
-		case "/api/v1/vulns/v1/evidences":
-			_, _ = w.Write([]byte(`{"id":"e1","projectId":"p1","vulnId":"v1","sortOrder":3,"linked":true}`))
-		case "/api/v1/chains/c1/evidences":
-			_, _ = w.Write([]byte(`{"id":"c1","projectId":"p1","evidences":[{"evidenceId":"e1"}]}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	})
-	sortOrder := 3
-	raw, err := c.AttachEvidence(context.Background(), "vuln", "v1", AttachEvidenceInput{EvidenceID: "e1", SortOrder: &sortOrder})
-	if err != nil {
-		t.Fatalf("AttachEvidence(vuln): %v", err)
-	}
-	var vulnResp map[string]any
-	if err := json.Unmarshal(raw, &vulnResp); err != nil || vulnResp["linked"] != true {
-		t.Fatalf("vuln response = %s (%v)", raw, err)
-	}
-	raw, err = c.AttachEvidence(context.Background(), "chain", "c1", AttachEvidenceInput{EvidenceID: "e1", SortOrder: &sortOrder})
-	if err != nil {
-		t.Fatalf("AttachEvidence(chain): %v", err)
-	}
-	var chainResp map[string]any
-	if err := json.Unmarshal(raw, &chainResp); err != nil || chainResp["id"] != "c1" {
-		t.Fatalf("chain response = %s (%v)", raw, err)
-	}
-	if len(got) != 2 {
-		t.Fatalf("calls = %+v", got)
-	}
-	if got[0].method != http.MethodPost || got[0].path != "/api/v1/vulns/v1/evidences" || got[0].body["evidenceId"] != "e1" {
-		t.Fatalf("vuln attach call = %+v", got[0])
-	}
-	if got[0].body["sortOrder"] != float64(3) {
-		t.Fatalf("vuln attach sortOrder = %v", got[0].body)
-	}
-	if got[1].method != http.MethodPost || got[1].path != "/api/v1/chains/c1/evidences" || got[1].body["evidenceId"] != "e1" {
-		t.Fatalf("chain attach call = %+v", got[1])
-	}
-	if _, exists := got[1].body["sortOrder"]; exists {
-		t.Fatalf("chain attach must not send sortOrder: %v", got[1].body)
-	}
-}
-
-func TestEvidenceUpdateAndTargetLookup(t *testing.T) {
-	var patchBody map[string]any
+func TestEvidenceTargetLookup(t *testing.T) {
 	var paths []string
 	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		paths = append(paths, r.Method+" "+r.URL.Path)
 		switch r.Method + " " + r.URL.Path {
-		case "PATCH /api/v1/evidences/e1":
-			_ = json.NewDecoder(r.Body).Decode(&patchBody)
-			_, _ = w.Write([]byte(`{"id":"e1","projectId":"p1","caption":"new caption"}`))
 		case "GET /api/v1/vulns/v1":
 			_, _ = w.Write([]byte(`{"id":"v1","projectId":"p1","title":"XSS"}`))
 		case "GET /api/v1/chains/c1":
@@ -225,14 +119,6 @@ func TestEvidenceUpdateAndTargetLookup(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	})
-	newCaption := "new caption"
-	ev, err := c.UpdateEvidence(context.Background(), "e1", UpdateEvidenceInput{Caption: &newCaption})
-	if err != nil {
-		t.Fatalf("UpdateEvidence: %v", err)
-	}
-	if ev.ID != "e1" || ev.Caption == nil || *ev.Caption != "new caption" || patchBody["caption"] != "new caption" {
-		t.Fatalf("updated evidence = %+v body = %v", ev, patchBody)
-	}
 	vt, err := c.GetEvidenceTarget(context.Background(), "vuln", "v1")
 	if err != nil || vt.ProjectID != "p1" || vt.ID != "v1" {
 		t.Fatalf("vuln target = %+v err=%v", vt, err)
@@ -241,7 +127,7 @@ func TestEvidenceUpdateAndTargetLookup(t *testing.T) {
 	if err != nil || ct.ProjectID != "p1" || ct.ID != "c1" {
 		t.Fatalf("chain target = %+v err=%v", ct, err)
 	}
-	want := []string{"PATCH /api/v1/evidences/e1", "GET /api/v1/vulns/v1", "GET /api/v1/chains/c1"}
+	want := []string{"GET /api/v1/vulns/v1", "GET /api/v1/chains/c1"}
 	if len(paths) != len(want) {
 		t.Fatalf("paths = %v", paths)
 	}

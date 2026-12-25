@@ -13,6 +13,7 @@ var allVulnhubEnv = []string{
 	EnvVulnhubBlockNewInRetest, EnvVulnhubBulkAsync, EnvVulnhubScopeGuard,
 	EnvVulnhubTimeoutSeconds,
 	EnvVulnhubAuthHeader,
+	EnvVulnhubProxy,
 }
 
 func clearVulnhubEnv(t *testing.T) {
@@ -55,7 +56,8 @@ func TestLoadVulnhubFromFileAndDefaults(t *testing.T) {
 	if v.TimeoutSeconds != 30 || v.AuthHeader != "x-api-token" {
 		t.Fatalf("defaults not applied: %+v", v)
 	}
-	if !v.BlockNewInRetestEnabled() || v.BulkAsyncEnabled() || v.AutoSubmit {
+	// v19 (P2-4): blockNewInRetest defaults to FALSE (platform D26 relaxed).
+	if v.BlockNewInRetestEnabled() || v.BulkAsyncEnabled() || v.AutoSubmit {
 		t.Fatalf("boolean defaults wrong: %+v", v)
 	}
 	if v.MaskedAPIKey() != "…3456" {
@@ -101,7 +103,8 @@ func TestLoadVulnhubNotConfigured(t *testing.T) {
 	if v.Configured() || v.BaseURL != "" || v.APIKey != "" {
 		t.Fatalf("unexpected config: %+v", v)
 	}
-	if v.InstanceID != "default" || v.TimeoutSeconds != 30 || !v.BlockNewInRetestEnabled() {
+	// v19 (P2-4): unconfigured defaults also use blockNewInRetest=false.
+	if v.InstanceID != "default" || v.TimeoutSeconds != 30 || v.BlockNewInRetestEnabled() {
 		t.Fatalf("defaults: %+v", v)
 	}
 }

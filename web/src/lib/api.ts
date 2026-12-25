@@ -132,6 +132,7 @@ import type {
   UsageStats,
   VulnhubBulkSubmitResult,
   VulnhubFindingState,
+  VulnhubHeartbeat,
   VulnhubJobResult,
   VulnhubProject,
   VulnhubProjectList,
@@ -403,6 +404,8 @@ function normalizeVulnhubSettings(settings: VulnhubSettings): VulnhubSettings {
     ...settings,
     project_ids: arr(settings.project_ids),
     env_overrides: arr(settings.env_overrides),
+    // Older servers may omit the masked proxy display string; "" means direct.
+    proxy: settings.proxy || "",
   };
 }
 
@@ -1413,6 +1416,10 @@ export const api = {
   // projectId is optional; the backend falls back to the default/single project.
   testVulnhub: (projectId?: string) => post<VulnhubTestResult>("/vulnhub/test", projectId ? { projectId } : {}),
   clearVulnhubHalt: () => post<{ ok: boolean; cleared: boolean }>("/vulnhub/halt/clear", {}),
+  // Reset the heartbeat backoff and attempt one heartbeat immediately. Returns
+  // 409 with code VULNHUB_HEARTBEAT_NOT_RUNNING when the loop is not running
+  // (unconfigured / halted / stopped after 403).
+  retryVulnhubHeartbeat: () => post<{ ok: boolean; heartbeat: VulnhubHeartbeat }>("/vulnhub/heartbeat/retry", {}),
 
   // ---- 峰巢提交（ARTEX 发现 → 峰巢）与本地提交记录/状态 ----
   vulnhubSubmissions: (params: { findingId?: number; projectId?: string; limit?: number } = {}) => {

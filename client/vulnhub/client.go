@@ -44,6 +44,11 @@ type Options struct {
 	// VulnHub's SafeLine rate-limit human-verification (HTTP 468) on shared
 	// egress IPs. Zero disables pacing (unit-test default).
 	ScopeRequestInterval time.Duration
+	// Proxy is the explicit egress proxy for the VulnHub channel
+	// (http/https/socks5/socks5h, optional credentials). Empty means DIRECT:
+	// the client never inherits HTTP_PROXY/HTTPS_PROXY from the environment
+	// (v0.3.43-vulnhub.19, P1-1). Ignored when HTTPClient is injected.
+	Proxy string
 }
 
 // Client is a small, concurrency-safe VulnHub REST client.
@@ -58,6 +63,7 @@ type Client struct {
 	sleep                func(context.Context, time.Duration) error
 	userAgent            string
 	scopeRequestInterval time.Duration
+	proxyDisplay         string
 }
 
 // New validates Options and returns a ready client. BaseURL should point at
@@ -108,9 +114,27 @@ func New(o Options) (*Client, error) {
 	if ua == "" {
 		ua = DefaultUserAgent
 	}
+	var proxyDisplay string
+	if strings.TrimSpace(o.Proxy) != "" {
+		pu, perr := ParseProxy(o.Proxy)
+		if perr != nil {
+			return nil, fmt.Errorf("vulnhub: proxy: %w", perr)
+		}
+		proxyDisplay = maskProxyURL(pu)
+	}
 	hc := o.HTTPClient
 	if hc == nil {
 		tr := http.DefaultTransport.(*http.Transport).Clone()
+		// Explicit egress only: DefaultTransport.Clone inherits
+		// ProxyFromEnvironment, which silently picked up residual HTTP(S)_PROXY
+		// values and broke every VulnHub call (12-26 incident). Default is
+		// direct; a proxy must be configured via vulnhub.proxy /
+		// ARTEX_VULNHUB_PROXY.
+		tr.Proxy = nil
+		if proxyDisplay != "" {
+			pu, _ := ParseProxy(o.Proxy)
+			tr.Proxy = http.ProxyURL(pu)
+		}
 		hc = &http.Client{
 			Timeout:   timeout,
 			Transport: tr,
@@ -130,6 +154,7 @@ func New(o Options) (*Client, error) {
 		sleep:                sleep,
 		userAgent:            ua,
 		scopeRequestInterval: o.ScopeRequestInterval,
+		proxyDisplay:         proxyDisplay,
 	}, nil
 }
 
@@ -255,8 +280,14 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 			if errors.As(lastErr, &ae) && ae.RetryAfter > 0 {
 				delay = ae.RetryAfter
 			}
-			if delay > 10*time.Second {
-				delay = 10 * time.Second
+			// WAF challenges use the dedicated backoff cap (Retry-After
+			// respected, ≤2min); other transient errors keep the short cap.
+			cap := 10 * time.Second
+			if IsWAFChallenge(lastErr) {
+				cap = MaxChallengeBackoff
+			}
+			if delay > cap {
+				delay = cap
 			}
 			if err := c.sleep(ctx, delay); err != nil {
 				return nil, err
@@ -270,7 +301,7 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 		var ae *APIError
 		retryable := false
 		if errors.As(err, &ae) {
-			retryable = isRetryableStatus(ae.Status)
+			retryable = ae.Retryable || isRetryableStatus(ae.Status)
 		} else if ctx.Err() == nil {
 			// Transport failure: only retry idempotent requests.
 			retryable = idempotent
@@ -292,11 +323,18 @@ func (c *Client) once(ctx context.Context, method, path string, query url.Values
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		// Surface the explicit proxy as the error source so operators can tell
+		// a proxy failure from a direct-connect failure. Credentials are never
+		// included (proxyDisplay is masked).
+		via := ""
+		if c.proxyDisplay != "" {
+			via = " (via proxy " + c.proxyDisplay + ")"
+		}
 		// net/http errors can include the URL; never include headers or body.
 		if unwrapped := errors.Unwrap(err); unwrapped != nil {
-			return nil, fmt.Errorf("vulnhub: %s %s: %w", method, path, unwrapped)
+			return nil, fmt.Errorf("vulnhub: %s %s%s: %w", method, path, via, unwrapped)
 		}
-		return nil, fmt.Errorf("vulnhub: %s %s: %w", method, path, err)
+		return nil, fmt.Errorf("vulnhub: %s %s%s: %w", method, path, via, err)
 	}
 	defer resp.Body.Close()
 	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, c.maxResponseBytes+1))
@@ -306,10 +344,42 @@ func (c *Client) once(ctx context.Context, method, path string, query url.Values
 	if int64(len(raw)) > c.maxResponseBytes {
 		return nil, fmt.Errorf("vulnhub: response exceeds %d bytes", c.maxResponseBytes)
 	}
+	challenge := looksLikeWAFChallenge(resp.StatusCode, resp.Header.Get("Content-Type"), raw)
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		if challenge {
+			// A 200 HTML/JS challenge is NOT a successful API response: it
+			// used to surface as "decode POST ...: invalid character '<'".
+			ae := &APIError{
+				Status: resp.StatusCode, Code: CodeWAFChallenge,
+				Message: challengeMessage(resp.StatusCode), Retryable: true,
+			}
+			applyRetryAfter(ae, resp)
+			return nil, ae
+		}
 		return raw, nil
 	}
 	ae := &APIError{Status: resp.StatusCode, Retryable: isRetryableStatus(resp.StatusCode)}
+	applyRetryAfter(ae, resp)
+	if challenge {
+		// Preserve the original status but replace the code/message with the
+		// actionable challenge classification (transport-class, retryable).
+		ae.Code = CodeWAFChallenge
+		ae.Message = challengeMessage(resp.StatusCode)
+		ae.Retryable = true
+		return nil, ae
+	}
+	parseAPIError(ae, raw)
+	ae.Message = c.redact(ae.Message)
+	ae.Details = c.redact(ae.Details)
+	if ae.Status >= 300 && ae.Status < 400 && ae.Message == "" {
+		ae.Message = "redirect refused (check baseUrl)"
+	}
+	return nil, ae
+}
+
+// applyRetryAfter parses the platform's Retry-After header (seconds or
+// HTTP-date) onto the APIError so retry loops can respect it.
+func applyRetryAfter(ae *APIError, resp *http.Response) {
 	if ra := resp.Header.Get("Retry-After"); ra != "" {
 		if secs, e := strconv.Atoi(strings.TrimSpace(ra)); e == nil && secs > 0 {
 			ae.RetryAfter = time.Duration(secs) * time.Second
@@ -319,13 +389,6 @@ func (c *Client) once(ctx context.Context, method, path string, query url.Values
 			}
 		}
 	}
-	parseAPIError(ae, raw)
-	ae.Message = c.redact(ae.Message)
-	ae.Details = c.redact(ae.Details)
-	if ae.Status >= 300 && ae.Status < 400 && ae.Message == "" {
-		ae.Message = "redirect refused (check baseUrl)"
-	}
-	return nil, ae
 }
 
 // parseAPIError accepts the platform's several error envelope shapes:

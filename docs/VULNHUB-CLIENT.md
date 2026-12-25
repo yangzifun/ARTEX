@@ -35,10 +35,11 @@ finding 作为初测漏洞提交到当前峰巢 API，并保留 externalId 幂�
 | `defaultProjectId` | `ARTEX_VULNHUB_DEFAULT_PROJECT_ID` | — | 多项目时用于手动/自动提交；必须在 `projectIds` 内 |
 | `instanceId` | `ARTEX_VULNHUB_INSTANCE_ID` | `default` | externalId 中的稳定实例段（会 sanitize） |
 | `autoSubmit` | `ARTEX_VULNHUB_AUTO_SUBMIT` | `false` | 开启后，finding 入库/报告更新后自动尝试提交 |
-| `blockNewInRetest` | `ARTEX_VULNHUB_BLOCK_NEW_IN_RETEST` | `true` | 项目 phase=`retest` 时，无平台映射的新 finding 本地硬拦 |
+| `blockNewInRetest` | `ARTEX_VULNHUB_BLOCK_NEW_IN_RETEST` | `false`（v19 起） | 项目 phase=`retest` 时，无平台映射的新 finding 本地硬拦；平台 D26 已放宽，默认放行，显式 `true` 才收紧 |
 | `timeoutSeconds` | `ARTEX_VULNHUB_TIMEOUT_SECONDS` | `30` | HTTP 客户端超时（≤600） |
 | `authHeader` | `ARTEX_VULNHUB_AUTH_HEADER` | `x-api-token` | 也可设 `X-ARTEX-Key`；`bearer` → `Authorization: Bearer` |
 | `bulkAsync` | `ARTEX_VULNHUB_BULK_ASYNC` | `false` | 保留开关；当前单条提交为主路径 |
+| `proxy` | `ARTEX_VULNHUB_PROXY` | 空=直连 | 显式出站代理（http/https/socks5/socks5h，可带账密）；**不继承环境 HTTP(S)_PROXY**（v19，见 §16.1） |
 
 `config.LoadVulnhub()` 做 env 覆盖、默认值、URL 规范化与校验；`baseUrl` 必须
 是 http/https 绝对地址，不能带 query/fragment/userinfo。`projectIds` 会自动去重；
@@ -252,17 +253,19 @@ ARTEX finding 没有 `confidence` 字段；`verification` 按证据形态计算�
 
 | 方法 | HTTP |
 |---|---|
-| `ValidateVuln(ctx, projectID, in)` | `POST /projects/:id/vulns/validate` |
-| `PushVuln(ctx, projectID, in)` | `POST /projects/:id/vulns` |
+| `PushVuln(ctx, projectID, in, opts...)` | `POST /projects/:id/vulns` |
 | `UploadEvidence(ctx, projectID, EvidenceUpload)` | `POST /projects/:id/evidences`（JSON base64） |
-| `GetVuln` / `ListVulns` | `GET /vulns/:id` / `GET /projects/:id/vulns` |
-| `GetProject` / `Heartbeat` / `Status` | `GET /projects/:id` / `GET /projects/:id` / `GET /auth/me` |
-| `PushChain` | `POST /projects/:id/chains` |
-| `PushVulnBulkAsync` / `GetJob` / `RetryJob` | `POST .../vulns/bulk-async`、`GET .../bulk-async/:jobId`、`POST .../retry` |
+| `GetVuln` / `GetVulnDetail` / `ListVulns` | `GET /vulns/:id` / `GET /projects/:id/vulns` |
+| `GetProject` / `ListProjects` / `Heartbeat` / `Status` | `GET /projects/:id` / `GET /projects` / `POST /artex/heartbeat`（Status 复用心跳映射 actor） |
+| `PushVulnBulkAsync(opts...)` / `GetJob` / `RetryJob` | `POST .../vulns/bulk-async`、`GET .../bulk-async/:jobId`、`POST .../retry` |
 | `ListRetestPending` | `GET /projects/:id/vulns?flowState=retest_pending` |
 | `GetInitialSnapshot` | `GET /vulns/:id/initial-snapshot`（404→`ErrNotFound`） |
-| `ListRetests` / `PushRetest` | `GET/POST /vulns/:id/retests` |
-| `ListTickets` / `GetTicket` / `CallbackTicket` | `GET /report-tickets`、`GET /report-tickets/:id`、`POST /report-tickets/:id/callback` |
+| `ListRetests` | `GET /vulns/:id/retests`（只读；**写复测走 CallbackTicket 的 retest 成员**，v19） |
+| `ListTicketsFiltered` / `GetTicketDetail` / `CallbackTicket` | `GET /report-tickets`、`GET /report-tickets/:id`、`POST /report-tickets/:id/callback` |
+| `ListChains` / `GetChain` | `GET /projects/:id/chains`、`GET /chains/:id`（只读 pull） |
+| `ListEvidences` / `GetEvidence` / `ListVulnEvidences` / `GetEvidenceTarget` | 证据元数据只读 |
+
+> v19 删除的越子集/死 SDK：`ValidateVuln`、`PushChain`、`UpdateChain`、`UpdateChainStatus`、`ValidateChain`、`PushRetest`（直推）、`ReplyTicket`、`UpdateTicketStatus`、旧 `ListTickets`/`GetTicket`、`AttachEvidence`、`SignedEvidenceURLs`、`UpdateEvidence`（caption）、`BuildRetestProofs`、`BuildChainInput`。详见 §16.7。
 
 HTTP 细节：
 
@@ -284,10 +287,9 @@ SDK 纯函数：
   （`Payload`、`GateInput`、`Gate`、`Verification`、`ExternalID`、`Warnings`）
 - `BuildProofs(FindingView) []Proof`（截图 → 证据文本 → report → 流量回退；含本地 sha256）
 - `BuildExternalID`, `VulnTypeOf`, `HashSubmission`
-- `BuildRetestPayload(RetestBuildInput) PushRetestInput`；
-  `EvaluateRetestGate`；`BuildRetestProofs`
-- `BuildChainInput(ChainView, instanceID) (PushChainInput, []Missing)`
+- `BuildRetestPayload(RetestBuildInput) PushRetestInput`；`EvaluateRetestGate`
 - `BuildTicketCallback(payload, evidenceIDs, verificationSummary)`
+- `HasStructuredCommandProof(vulnType, typeDetails)`（v19：命令组结构化证明，镜像平台 vuln-proof.ts）
 
 ### 复测映射（SDK）
 
@@ -430,7 +432,7 @@ key 轮换清熔断、复测期新发现拦截/已映射放行、项目阶段锁
 ### 14.4 Bulk / Pull（5 路由）
 
 `GET /api/vulnhub/vulns`（ListVulns；project allowlist；pageSize≤50）；`GET /api/vulnhub/vulns/{vulnId}`（`GetVulnDetail` 校验 project 归属；缺失归属 403 `VULN_PROJECT_UNVERIFIED`）；`POST /api/vulnhub/vulns/bulk-async`（`findingIds[]` 或显式 `vulns[]`；本地 gate/证据上传/阶段守卫/自动 batchKey；全失败 422 `LOCAL_GATE_FAILED` 零远端；部分失败跳过并报告；≤2000 项）；`GET /api/vulnhub/jobs/{jobId}`；`POST .../retry`。
-**限制**：无后台轮询/job 结果回写 `vulnhub_submissions`；bulk 不携带 `X-ARTEX-Verification` 头（平台监控得 unverified/inferred）；bulk 全局事件 `submission_id=0/finding_id=0`（原 finding 时间线不一定展示）；无自动分片（>2000 需调用方分批）。
+**限制**：无后台轮询（job 结果回写已在 v19 补齐：`GetJob`/`RetryJob`/dedup-hit 响应携带 results 时幂等回写 `vulnhub_submissions`，见 §16.6）；bulk 全局事件 `submission_id=0/finding_id=0`（原 finding 时间线不一定展示）；无自动分片（>2000 需调用方分批）。v19 起 bulk 携带与单条同口径的 `X-ARTEX-Verification` 头（批次级分类）。
 
 ### 14.5 验证 / 边界
 
@@ -639,3 +641,90 @@ ARTEX 控制台 **系统配置** 左侧目录新增独立子页面 **峰巢对�
 - **后台轮次**：`vulnhubFailedRetryRounds` 普通可重试失败每 submission 每进程 1 轮；WAF/HTML 挑战允许最多 **3 轮**（每 60s 一轮）；仍受剩余总预算（Attempts>0 → 总 6 次；Attempts=0 → 每轮 3 次）和任务绑定/当前授权/halt 约束；成功清理轮次。
 - **实测（v17）**：18:36:27/29 后台自动重试 finding 666/663，但由于误标 `ARTEX_PROJECT_DENIED` 仅 1 次且立即结束；finding 669 attempts 已到 7（v16 一轮 3 次 + 之前 4 次），超总预算，不再自动重试（可手动重新提交）。
 - **测试**：新增“被误标为 ARTEX_PROJECT_DENIED 的 HTML 403 仍可重试”用例；`go test ./server -run 'VulnhubSubmitRetry|VulnhubFailedSubmissionRetryable' -count=1` PASS；`go build ./...`；`tsc` 0；i18n 14/14；Next build 0。
+
+## 16. ARTEX 自身缺陷修复（v0.3.43-vulnhub.19，2026-12-26）
+
+诱因复盘：12-26 断连事件中，环境代理残留被 SDK 静默继承（§16.1）、WAF 挑战被报为通用 decode 错误（§16.2）、连败退避封顶 10min 且无可见恢复时点（§16.3）三者叠加放大故障与恢复时延。本版逐项修复 ARTEX 自身 10 项缺陷（平台/WAF/运维侧另案）。
+
+### 16.1 出站代理显式化（P1-1，根因级）
+
+- `client/vulnhub` 不再 `http.DefaultTransport.Clone()` 静默继承 `ProxyFromEnvironment`：**默认 `tr.Proxy=nil`=直连**，与 `selfupdate`/`egress_probe` 口径一致。
+- 新增 `config.Vulnhub.Proxy`（`vulnhub.proxy`）+ env `ARTEX_VULNHUB_PROXY`（env 优先）；协议 http/https/socks5/socks5h，可带账密；解析复用 `selfupdate.ParseProxy`（`client/vulnhub.ParseProxy` 委托）。
+- `Options.Proxy` 注入全部 5 个生产客户端构造点（submitter/heartbeat/scope/evidence/settings 测试连接）。
+- `GET /api/vulnhub/status` 与 `GET/PUT /api/vulnhub/settings` 增 `proxy`（**掩码 host:port，账密不回显**）；PUT 空串=清除改直连；proxy 变更 `restart_required=true`（心跳/范围循环启动时缓存）。
+- 传输错误包装 `via proxy <掩码串>` 明示来源（不含账密）。
+- **迁移说明**：原依赖环境 `HTTP_PROXY/HTTPS_PROXY` 的部署升级 v19 后必须显式配置 `vulnhub.proxy` 或 `ARTEX_VULNHUB_PROXY`，否则改为直连（205 现网本就直连，无需迁移）。
+
+### 16.2 WAF/挑战响应分类器（P1-2）
+
+- `client/vulnhub/challenge.go`：`Content-Type: text/html`（任意状态码，含 200 JS 挑战）、HTTP 468、或 body 含 `acw_sc__v2`/`arg1`/`aliyun_waf_aa`/`SafeLine`/HTML doctype → 本地码 **`VULNHUB_WAF_CHALLENGE`**（保留原 status），message 为 actionable 文案「WAF 人机挑战…需平台侧白名单或规则放行…」。
+- 挑战归**传输类**：heartbeat 不 halt/不停循环（即使 401/403 形态）、submit 不记门禁失败（state=failed 而非 blocked）、`IsRevoked`/`IsProjectDenied` 对挑战码返回 false。
+- 专用退避：尊重 `Retry-After`，**封顶 2min**（`MaxChallengeBackoff`），区别于通用 10min；客户端 in-request 重试与心跳循环退避同口径。
+- status `heartbeat.failure_class=challenge`；UI 连接卡挑战横幅（amber）+ 立即重试。
+
+### 16.3 心跳可观测与快速恢复（P1-3）
+
+- `heartbeat` 状态增 `next_attempt_at`（RFC3339）、`backoff_seconds`、`failure_class`（challenge/auth/transport）。
+- UI 连接卡：离线时显示**下次重试倒计时**（每秒刷新）+「立即重试」按钮（`POST /api/vulnhub/heartbeat/retry`：重置退避+即时尝试；循环未运行返回 409 `VULNHUB_HEARTBEAT_NOT_RUNNING`）。
+- 「测试连接」成功同样重置退避并触发即时心跳；成功心跳清零连败/退避字段。
+- 挑战类退避封顶 2min（§16.2 联动）；通用退避序列不变（interval×2^n 封顶 10min）。
+- **连败 ≥5 经 notify 渠道告警**（复用 notify 模块直发路径，每 5 次连败告警一次：5/10/15…；异步、best-effort、不阻塞循环）。
+- 401 halt / 403 stop 语义不变（真实鉴权错误仍停；挑战形态不停）。
+
+### 16.4 blockNewInRetest 默认 false（P2-4）
+
+- `config.BlockNewInRetestEnabled()` nil→**false**（平台 D26 已放宽：retest-channel 谓词恒 false，复测期新发现平台可接受）。
+- env/已保存值尊重：存量 `saved=true` 不强制迁移（设置提示可关）；`ARTEX_VULNHUB_BLOCK_NEW_IN_RETEST` 覆盖。
+- README v14「已删开关=false」口径与代码重新一致；设置页/同步规则帮助文案提示「平台已放宽复测期新发现」。
+
+### 16.5 门禁对齐平台 typeDetails/cvss（P2-5）
+
+- `GateInput`/`PushVulnInput` 增 `TypeDetails map[string]any`、`CvssScore *float64`；`GateForPayload` 透传。
+- `evaluateProof` 命令组接受结构化证明（镜像平台 vuln-proof.ts 阈值）：weakpwd 口令列表（password 必填 + username + service/host/port）、host host+output、privilege output+context、network/cloud core+evidence；config 组接受 item+currentValue/expectedValue/location（或 item+≥40 字复现）。兼容扁平与类型命名空间两种输入形状。
+- cvss 缺失仅 advisory warning「建议补充 CVSS 分值」（severity=info 除外），不阻断。
+- 单条 submit 请求体可带 `cvssScore`/`typeDetails` 透传；bulk 显式 `vulns[]` 原样透传；`FindingView` 预留同名字段。
+
+### 16.6 bulk 验证头 + 结果回写（P2-6）
+
+- `PushVulnBulkAsync` 支持 `WithVerification`：bulk 请求携带与单条同口径的 `X-ARTEX-Verification` 头；批次级分类=全 reproduced→reproduced，否则取最强存在类（evidenced>inferred>unverified；显式 payload 按 evidenced 计）。
+- job 结果回写：`GetJob`/`RetryJob`/BulkSubmit（dedup-hit 即时完成）响应携带 `results[]` 时，按 `externalId→platform_vuln_id` **幂等**回写 `vulnhub_submissions`（state=submitted、receipt 含 `bulk_job_id`、事件 `bulk_async_result_mapped`）；仅 finding 模式 externalId（`artex:<inst>:finding:<id>`）可映射，显式非 finding externalId 与错误行跳过。
+- 同步页「已提交漏洞」计数天然包含 bulk 条目；UI 对 `receipt.bulk_job_id` 行显示「批量」徽标。
+
+### 16.7 休眠越子集路由与死代码清理（P3-7）
+
+平台 ARTEX 密钥白名单（AuthGuard，pull/upload/callback 三组）之外的写口必 403。本版删除：
+
+| 删除项 | 原路由/方法 | 替代通道 |
+|---|---|---|
+| retest 直推 | SDK `PushRetest`（POST /vulns/:id/retests） | **ticket callback retest 透传**：`POST /api/exploration/findings/{id}/vulnhub/retest` 本地门禁后解析复测工单（请求 `ticketId` 或按 targetId 自动解析活跃工单），经 `POST /report-tickets/:id/callback` 的 `retest` 成员投递；无活跃工单 409 `RETEST_TICKET_REQUIRED`，工单不匹配 409 `RETEST_TICKET_MISMATCH` |
+| 工单回复 | `POST /api/vulnhub/tickets/{id}/reply` + SDK `ReplyTicket` | 平台人工通道（峰巢控制台工单回复） |
+| 工单状态 | SDK `UpdateTicketStatus`（PATCH /report-tickets/:id） | 平台人工通道 |
+| 链路写 | `POST/PATCH /api/vulnhub/chains*`、`POST .../status`、`POST .../validate`、`POST /api/exploration/findings/{id}/vulnhub/chain` + SDK `PushChain/UpdateChain/UpdateChainStatus/ValidateChain/BuildChainInput` | 平台人工通道（链路创建/编辑/状态） |
+| 证据挂载/签名/caption | `POST /api/vulnhub/evidences/attach`、`POST .../signed-url`、`PATCH .../{id}` + SDK `AttachEvidence/SignedEvidenceURLs/UpdateEvidence` | 平台人工通道；提交随附证据仍走 upload 白名单内的 `POST /projects/:id/evidences` |
+| 死 SDK | `ValidateVuln`、旧 `ListTickets`/`GetTicket`（api.go 版）、`BuildRetestProofs` | 本地门禁/`ListTicketsFiltered`/`GetTicketDetail` 已覆盖 |
+
+保留：全部只读 pull（vulns/chains/evidences/tickets/retests/snapshot 列表与详情）、证据上传、单条/bulk 提交、job 轮询/重试、callback、心跳。复测闭环（子集内 callback）测试绿；越子集调用 grep 零残留。
+
+### 16.8 错误码映射表（P3-8）
+
+| 本地码（ARTEX） | 平台来源 | HTTP | 含义与处置 |
+|---|---|---|---|
+| `ARTEX_PROJECT_DENIED` | 平台 403 `ARTEX_PROJECT_DENIED`（显式带未授权项目）；或本地 projectIds 白名单拦截 | 403 | 项目不在密钥授权列表/本地白名单；到峰巢「API 管理 → 项目授权」核对 |
+| `PROJECT_AUTHORIZATION_REVOKED` | 提交前授权校验：平台 `/projects` 不再含该项目 | 409 | 平台已解除该项目授权；软连接/绑定保留、暂停推送；到峰巢「API 管理 → 项目授权」恢复或改绑 |
+| `PROJECT_AUTH_CHECK_FAILED` | 提交前授权查询失败（网络/5xx 等） | 502 | 授权状态未知，保守暂停；检查连接后重试 |
+| `ARTEX_KEY_REVOKED` / 401 halt | 平台 401（密钥吊销/过期） | 502+halted | 轮换密钥后自动清除旧 halt |
+| `VULNHUB_WAF_CHALLENGE` | WAF 挑战页（本地分类，保留原 status） | 502（传输类） | 需平台白名单/规则放行；≤2min 退避自动重试，不熔断 |
+| `VULNHUB_HALTED` | 本地持久化熔断生效中 | 409 | 轮换密钥或 `POST /api/vulnhub/halt/clear` |
+| `TICKET_CALLBACK_REQUIRED` | 平台 409（活跃工单守卫） | 409 | 走 ticket callback 补料（响应带 ticket_id/callback_url） |
+| `RETEST_TICKET_REQUIRED` / `RETEST_TICKET_MISMATCH` | 本地（v19 复测工单解析） | 409 | 先在平台创建复测工单或提供正确 ticketId |
+
+UI 对 `ARTEX_PROJECT_DENIED`/`PROJECT_AUTHORIZATION_REVOKED`/`PROJECT_AUTH_CHECK_FAILED` 追加指路文案：到峰巢平台「API 管理」检查项目授权与密钥授权范围（pull/upload/callback）。
+
+### 16.9 UI 硬编码与 i18n 审计（P3-9）
+
+审计结论：基线 web/src 已无 `10.14.0.205` 硬编码占位（v5 已改域名）；`:8787` 仅存在于合法运行时逻辑（proxy.ts/api.ts）与日志页 MOCK 演示数据；vulnhub 各组件文案全量 t() 双语、状态色类均带 dark: 变体。本版新增 UI（代理输入/倒计时/挑战横幅/批量徽标/错误指路）全部走 i18n 与主题类。
+
+### 16.10 /api/health 可观测性（P3-10）
+
+- `GET /api/health` 无需管理员 JWT（可选 Basic Auth 门仍适用）：返回 `{ok, version, vulnhub_heartbeat:{running,halted,consecutive_failures,failure_class?,backoff_seconds?,last_success_at?,next_attempt_at?}}`——**不含密钥/base_url/项目明细/错误正文**。
+- `GET /api/version` 保持管理员 JWT 鉴权不变。便于外部探活与档案核对。
