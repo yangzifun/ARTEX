@@ -25,6 +25,8 @@ AI 自主渗透测试系统（Go 后端 + Next.js 前端）
 
 > 本节对应 VulnHub 定制/受管部署；通用上游功能说明仍适用。**上游 README 的「仅限个人学习/本地验证」使用声明比本项目的「仅限授权测试」更严格，二者冲突以更严格者为准，详见合规文档。**
 
+- **上游同步已终止（2026-12-26 决策）**：本仓不再从上游 ARTEX 拉取/同步——本地 `upstream` remote 已移除（GitHub/ARTEX 与 TSF/reference/ARTEX 两克隆），无自动同步任务；GitHub fork 关系脱钩步骤见 TSF 工作区 `ARTEX仓库脱钩上游决策-2026-12-26.md`。上游 v0.3.43 基线存档（`TSF/tmp/artex-upstream-043`）仅供合规溯源/对拍；上游修复如需引入须显式决策后人工 cherry-pick。**AGPL-3.0 归属与 §13 源码提供义务不变**（NOTICE-VULNHUB.md / docs/VULNHUB-COMPLIANCE.md）。
+
 - **实现与接口**：`client/vulnhub` SDK、`config.Vulnhub`、初测提交/门禁/复测/工单/心跳等见 [docs/VULNHUB-CLIENT.md](docs/VULNHUB-CLIENT.md) 与 [CHANGELOG.md](CHANGELOG.md)。
 - **TSF 工作台对齐（vulnhub.3）**：tickets 列表/详情/回复 + **回调处理（missing[] 本地覆盖门禁、自动构建、复测 raw retest）**、chains、evidences、bulk/pull 共 24 条新路由，见 [docs/VULNHUB-CLIENT.md §14](docs/VULNHUB-CLIENT.md)。
 - **系统设置 → 峰巢对接（vulnhub.4）**：ARTEX 控制台「系统配置 → 峰巢对接」独立子页面，可查看连接/心跳/范围守卫状态并编辑连接、服务密钥、项目授权、默认项目与提交/守卫开关；保存后可一键重启生效。对应 `GET/PUT /api/vulnhub/settings`、`GET /api/vulnhub/projects`，见 [docs/VULNHUB-CLIENT.md §15](docs/VULNHUB-CLIENT.md)。
