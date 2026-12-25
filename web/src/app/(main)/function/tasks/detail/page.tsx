@@ -298,6 +298,79 @@ function TaskWorkerControl({ task, onUpdated }: { task: Task; onUpdated: (task: 
   );
 }
 
+// v20 目标偏移治理：任务页头的目标边界徽标 + 意图预算条 + 边界拦截计数。
+// 字段全部是 additive（旧后端缺省时优雅降级为"未设定/不显示预算"）。
+function TaskGovernanceBar({ task }: { task: Task }) {
+  const { ui } = useUITranslation();
+  const budget = task.intent_budget;
+  const boundaryStatus = task.boundary_status ?? "unset";
+  const boundaryLabel =
+    boundaryStatus === "enforced"
+      ? ui("goalAlignment.boundaryEnforced")
+      : boundaryStatus === "off"
+        ? ui("goalAlignment.boundaryOff")
+        : ui("goalAlignment.boundaryUnset");
+  const boundaryTone =
+    boundaryStatus === "enforced"
+      ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400"
+      : boundaryStatus === "off"
+        ? "bg-muted text-muted-foreground"
+        : "bg-amber-500/15 text-amber-700 dark:text-amber-400";
+  const entries = task.boundary_entries ?? [];
+  const used = budget?.used ?? 0;
+  const total = budget?.total ?? 0;
+  const pct = total > 0 ? Math.min(100, Math.round((used / total) * 100)) : 0;
+  const near = total > 0 && used * 5 >= total * 4; // ≥80%
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <span className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 ${boundaryTone}`}>
+            {ui("goalAlignment.boundaryLabel")}: {boundaryLabel}
+            {task.boundary_summary ? <span className="hidden sm:inline">· {task.boundary_summary}</span> : null}
+          </span>
+        </TooltipTrigger>
+        <TooltipContent className="max-w-md">
+          <div className="font-medium">{ui("goalAlignment.boundaryHint")}</div>
+          {entries.length > 0 ? (
+            <div className="mt-1 font-mono text-[11px] break-all">{entries.join(", ")}</div>
+          ) : null}
+        </TooltipContent>
+      </Tooltip>
+      {(task.boundary_denials ?? 0) > 0 && (
+        <span className="text-red-600 dark:text-red-400">
+          {ui("goalAlignment.boundaryDenials", { count: task.boundary_denials ?? 0 })}
+        </span>
+      )}
+      {budget && total > 0 ? (
+        <span className="inline-flex items-center gap-1.5">
+          <span className={near ? "text-amber-600 dark:text-amber-400" : "text-muted-foreground"}>
+            {ui("goalAlignment.budget", { used, total })}
+          </span>
+          <span className="bg-muted inline-block h-1.5 w-24 overflow-hidden rounded">
+            <span
+              className={`block h-full ${near ? "bg-amber-500" : "bg-emerald-500"}`}
+              style={{ width: `${pct}%` }}
+            />
+          </span>
+          {near && used < total && (
+            <span className="text-amber-600 dark:text-amber-400">
+              {ui("goalAlignment.budgetNearLimit", { used, total })}
+            </span>
+          )}
+        </span>
+      ) : budget ? (
+        <span className="text-muted-foreground">{ui("goalAlignment.budgetOff")}</span>
+      ) : null}
+      {(task.intents_without_goal ?? 0) > 0 && (
+        <span className="text-amber-600 dark:text-amber-400">
+          {ui("goalAlignment.intentsWithoutGoal", { count: task.intents_without_goal ?? 0 })}
+        </span>
+      )}
+    </div>
+  );
+}
+
 function TaskDetailInner() {
   const { ui, liveUI } = useUITranslation();
 
@@ -542,6 +615,12 @@ function TaskDetailInner() {
           </Button>
         </div>
         <p className="truncate text-xs text-muted-foreground">{task.goal}</p>
+        <TaskGovernanceBar task={task} />
+        {task.paused && task.pause_reason === "intent_budget_exhausted" && (
+          <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+            {ui("goalAlignment.budgetExhausted")}
+          </div>
+        )}
         <TaskWorkerControl
           key={task.id}
           task={task}
@@ -554,7 +633,11 @@ function TaskDetailInner() {
           <div className="flex flex-wrap items-center gap-2 text-xs text-amber-600">
             <span>
               {ui("screen.1d14080c509213")}
-              {task.pause_reason === "paused_by_proxy" ? ui("screen.18d8e0c91ff80d") : task.pause_reason}
+              {task.pause_reason === "paused_by_proxy"
+                ? ui("screen.18d8e0c91ff80d")
+                : task.pause_reason === "intent_budget_exhausted"
+                  ? ui("goalAlignment.budgetExhaustedPauseReason")
+                  : task.pause_reason}
             </span>
             {task.reconnect && (
               <span>

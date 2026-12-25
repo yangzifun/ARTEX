@@ -74,6 +74,14 @@ func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 		_ = json.Unmarshal(ev.Input, &in)
 		cmd = in.Text
 	}
+	// v20 task-level goal-boundary hard gate: checked BEFORE the global project
+	// scope guard so an out-of-boundary target is blocked locally even when the
+	// broader VulnHub project authorization would allow it. When both policies
+	// are installed the call must pass both (intersection); when no task boundary
+	// is defined the gate is inactive and the legacy project check alone applies.
+	if dec, enforced := checkTaskBoundaryForRun(ctx, ev.ToolName, ev.Input); enforced && !dec.Allowed {
+		return g.block(ev.ToolName, dec.Message, cmd)
+	}
 	// M4 project target scope hard guard: checked before intercept handling so
 	// an out-of-scope network target is blocked locally (zero requests) even if
 	// a user intercept rule or the fallback judge would allow it. The audit

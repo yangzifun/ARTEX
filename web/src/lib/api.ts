@@ -793,6 +793,9 @@ export const api = {
     patch<TaskGoal>(`/tasks/${id}/goals/${goalId}`, { text, vulnclass: vulnclass ?? "" }),
   // 人工删除目标（硬删除）：通知 planner，删除不复活任务。
   deleteGoal: (id: string, goalId: string) => del<{ ok: boolean }>(`/tasks/${id}/goals/${goalId}`),
+  // v20：人工废弃 open 目标（state=superseded，reason 必填）；全部 met/superseded 且至少 1 met 时自动完成。
+  supersedeGoal: (id: string, goalId: string, reason: string) =>
+    post<TaskGoal>(`/tasks/${id}/goals/${goalId}/supersede`, { reason }),
 
   // ---- 操作约束管理（总览）----
   // 本任务全部操作约束（allow/deny）。

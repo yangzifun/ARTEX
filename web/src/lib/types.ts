@@ -60,6 +60,21 @@ export interface Task {
   stalled?: boolean;
   goals_total?: number;
   goals_met?: number;
+  // v20 目标偏移治理（additive；旧后端缺省时 UI 不渲染）
+  intent_budget?: {
+    total: number;
+    used: number;
+    remaining: number;
+    per_goal: { goal_id: number; used: number; remaining: number }[];
+  };
+  intents_total?: number;
+  intents_without_goal?: number;
+  boundary_denials?: number;
+  lead_facts?: number;
+  budget_remaining?: number;
+  boundary_status?: "enforced" | "unset" | "off" | string;
+  boundary_summary?: string;
+  boundary_entries?: string[];
   engine_mode?: EngineMode;
   tokens?: TokenTotal; // whole-task token consumption
   llm_profile_id?: number; // LLM profile used; absent = default profile
@@ -405,7 +420,8 @@ export interface TaskScopeRow {
   domain?: string;
   net?: string;
   value?: string;
-  source: "auto" | "agent" | "manual";
+  source: "auto" | "agent" | "manual" | "goals" | "human" | "planner" | "company";
+  boundary?: boolean; // v20: true=授权边界；false/缺省=仅覆盖度
   reason?: string;
 }
 
@@ -450,7 +466,7 @@ export interface Company {
 
 // ---- Exploration graph (per task) ----
 export type ExploreKind = "task" | "begin" | "goal" | "intent" | "fact" | "finding" | "hint" | "digest";
-export type GoalState = "open" | "met" | "abandoned";
+export type GoalState = "open" | "met" | "abandoned" | "superseded";
 export type IntentState = "open" | "running" | "paused" | "done" | "blocked" | "exhausted" | "stopped";
 export type FindingState = "confirmed" | "dismissed";
 export type HintState = "active" | "consumed";
@@ -496,6 +512,11 @@ export interface TaskGoal {
   id: string;
   text: string;
   vulnclass?: string;
+  acceptance?: string; // v20: 可量化验收标准
+  source?: "decomposer" | "human" | string;
+  fallback?: boolean; // v20: 原文回退（未拆解）
+  superseded_reason?: string;
+  intents?: { open: number; running: number; done: number }; // v20 按 goal 的意图计数
   state: string; // GoalState
   origin?: string;
   ts: string;

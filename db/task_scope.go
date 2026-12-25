@@ -1,17 +1,18 @@
 package db
 
 import (
-	"database/sql"
 	"fmt"
 	"net"
 	"strconv"
 	"strings"
 )
 
-// TaskScope is one row of a task's test scope — the coverage denominator and the
-// per-task authorization edge. Rows come either from insertAssets (source='auto',
-// conservative, one per explicitly-inserted asset) or from the add_task_scope tool
-// (source='agent', for company / domain / network / ICP / keyword scope).
+// TaskScope is one row of a task's test scope. v20 splits two concepts:
+//   - Boundary=true: the task's authorization boundary (hard guard + egress + UI).
+//   - Boundary=false: coverage denominator only (worker/意图自动累积的 auto 行).
+// Rows come from insertAssets (source='auto', boundary=false), the goals decomposer
+// (source='goals', boundary=true), manual operator entries (source='manual') and the
+// main agent via human conversation (source='human').
 type TaskScope struct {
 	ID        int64  `json:"id"`
 	TaskID    int64  `json:"task_id"`
@@ -24,7 +25,19 @@ type TaskScope struct {
 	Net         string `json:"net,omitempty"`
 	Value       string `json:"value,omitempty"`
 	Source      string `json:"source"`
+	Boundary    bool   `json:"boundary"`
 	Reason      string `json:"reason,omitempty"`
+}
+
+// BoundarySource reports whether a task_scope source defines the task's
+// authorization boundary (hard guard + egress). auto/agent/planner rows are
+// coverage-only; goals/human/manual/company rows are authorization.
+func BoundarySource(source string) bool {
+	switch source {
+	case "goals", "human", "manual", "company":
+		return true
+	}
+	return false
 }
 
 // stripHostPort drops a trailing :port from a host:port / ip:port / [ipv6]:port
@@ -53,8 +66,12 @@ func ipToHostCIDR(ip string) string {
 	return ip + "/128"
 }
 
-// upsertTaskScope inserts one scope row idempotently (uq_task_scope). A duplicate is
-// silently ignored. taskID<=0 or empty kind → no-op.
+// upsertTaskScopeResult inserts one scope row idempotently (uq_task_scope_v2).
+// v20: a duplicate is NOT silently ignored when the incoming row is a boundary row —
+// the unique index does not include boundary, so an existing auto/agent coverage row
+// must be PROMOTED (boundary=TRUE + source/reason updated) instead of swallowed.
+// Truthful "inserted" is reported via RETURNING xmax=0 so callers that count
+// added-vs-existing scope rows keep their meaning.
 func (s *AssetStore) upsertTaskScopeResult(ts TaskScope) (bool, error) {
 	if ts.TaskID <= 0 || ts.Kind == "" {
 		return false, nil
@@ -77,23 +94,25 @@ func (s *AssetStore) upsertTaskScopeResult(ts TaskScope) (bool, error) {
 		src = "auto"
 	}
 	query := `
-INSERT INTO task_scope(task_id, kind, company_id, domain, net, value, source, reason)
-VALUES ($1,$2,$3,$4,$5::cidr,$6,$7,NULLIF($8,''))
-ON CONFLICT DO NOTHING`
-	var (
-		result sql.Result
-		err    error
-	)
+INSERT INTO task_scope(task_id, kind, company_id, domain, net, value, source, reason, boundary)
+VALUES ($1,$2,$3,$4,$5::cidr,$6,$7,NULLIF($8,''),$9)
+ON CONFLICT (task_id, kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(company_id,0), COALESCE(value,''))
+DO UPDATE SET
+    boundary = task_scope.boundary OR EXCLUDED.boundary,
+    source = CASE WHEN EXCLUDED.boundary THEN EXCLUDED.source ELSE task_scope.source END,
+    reason = CASE WHEN EXCLUDED.boundary THEN COALESCE(NULLIF(EXCLUDED.reason,''), task_scope.reason) ELSE task_scope.reason END
+RETURNING (xmax = 0)`
+	var inserted bool
 	if s.tx != nil {
-		result, err = s.tx.Exec(query, ts.TaskID, ts.Kind, companyVal, domainVal, netVal, valueVal, src, ts.Reason)
+		if err := s.tx.QueryRow(query, ts.TaskID, ts.Kind, companyVal, domainVal, netVal, valueVal, src, ts.Reason, ts.Boundary).Scan(&inserted); err != nil {
+			return false, err
+		}
 	} else {
-		result, err = s.db.Exec(query, ts.TaskID, ts.Kind, companyVal, domainVal, netVal, valueVal, src, ts.Reason)
+		if err := s.db.QueryRow(query, ts.TaskID, ts.Kind, companyVal, domainVal, netVal, valueVal, src, ts.Reason, ts.Boundary).Scan(&inserted); err != nil {
+			return false, err
+		}
 	}
-	if err != nil {
-		return false, err
-	}
-	rows, err := result.RowsAffected()
-	return rows > 0, err
+	return inserted, nil
 }
 
 func (s *AssetStore) upsertTaskScope(ts TaskScope) error {
@@ -112,11 +131,11 @@ func (s *AssetStore) AddAutoScope(taskID int64, assetType, domain, rawURL, ip st
 	switch assetType {
 	case "root_domain":
 		if d := DomainKey(domain); d != "" {
-			return s.upsertTaskScope(TaskScope{TaskID: taskID, Kind: "root_domain", Domain: d})
+			return s.upsertTaskScope(TaskScope{TaskID: taskID, Kind: "root_domain", Domain: d, Boundary: false})
 		}
 	case "subdomain":
 		if d := DomainKey(domain); d != "" {
-			return s.upsertTaskScope(TaskScope{TaskID: taskID, Kind: "subdomain", Domain: d})
+			return s.upsertTaskScope(TaskScope{TaskID: taskID, Kind: "subdomain", Domain: d, Boundary: false})
 		}
 	case "service", "endpoint":
 		host := domain
@@ -125,15 +144,15 @@ func (s *AssetStore) AddAutoScope(taskID int64, assetType, domain, rawURL, ip st
 		}
 		host = DomainKey(host)
 		if host != "" && net.ParseIP(host) == nil {
-			return s.upsertTaskScope(TaskScope{TaskID: taskID, Kind: "subdomain", Domain: host})
+			return s.upsertTaskScope(TaskScope{TaskID: taskID, Kind: "subdomain", Domain: host, Boundary: false})
 		}
 		// IP-literal host or no host → fall back to ip scope if we have one.
 		if c := ipToHostCIDR(ip); c != "" {
-			return s.upsertTaskScope(TaskScope{TaskID: taskID, Kind: "ip", Net: c})
+			return s.upsertTaskScope(TaskScope{TaskID: taskID, Kind: "ip", Net: c, Boundary: false})
 		}
 	case "ip":
 		if c := ipToHostCIDR(ip); c != "" {
-			return s.upsertTaskScope(TaskScope{TaskID: taskID, Kind: "ip", Net: c})
+			return s.upsertTaskScope(TaskScope{TaskID: taskID, Kind: "ip", Net: c, Boundary: false})
 		}
 	}
 	return nil
@@ -147,7 +166,8 @@ func (s *AssetStore) AddAgentScope(taskID int64, kind, value, reason, source str
 	if source == "" {
 		source = "agent"
 	}
-	ts := TaskScope{TaskID: taskID, Kind: kind, Source: source, Reason: reason}
+	// boundary 由 source 推导：goals/human/manual/company=true；agent/planner/auto=false。
+	ts := TaskScope{TaskID: taskID, Kind: kind, Source: source, Reason: reason, Boundary: BoundarySource(source)}
 	if taskID <= 0 {
 		return ts, fmt.Errorf("需要 task_id")
 	}
@@ -235,7 +255,7 @@ func (s *AssetStore) DeleteTaskScope(taskID, scopeID int64) (bool, error) {
 func (s *AssetStore) ListTaskScope(taskID int64) ([]TaskScope, error) {
 	rows, err := s.db.Query(`
 SELECT ts.id, ts.kind, COALESCE(ts.company_id,0), COALESCE(c.name,''), COALESCE(ts.domain,''),
-       COALESCE(ts.net::text,''), COALESCE(ts.value,''), ts.source, COALESCE(ts.reason,'')
+       COALESCE(ts.net::text,''), COALESCE(ts.value,''), ts.source, ts.boundary, COALESCE(ts.reason,'')
 FROM task_scope ts
 LEFT JOIN companies c ON c.id=ts.company_id
 WHERE ts.task_id=$1 ORDER BY ts.id`, taskID)
@@ -247,7 +267,7 @@ WHERE ts.task_id=$1 ORDER BY ts.id`, taskID)
 	for rows.Next() {
 		var t TaskScope
 		var cid int64
-		if err := rows.Scan(&t.ID, &t.Kind, &cid, &t.CompanyName, &t.Domain, &t.Net, &t.Value, &t.Source, &t.Reason); err != nil {
+		if err := rows.Scan(&t.ID, &t.Kind, &cid, &t.CompanyName, &t.Domain, &t.Net, &t.Value, &t.Source, &t.Boundary, &t.Reason); err != nil {
 			return nil, err
 		}
 		t.TaskID = taskID

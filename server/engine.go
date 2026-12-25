@@ -441,6 +441,7 @@ func (e *Engine) StopTask(taskID string) {
 	e.deleting.Delete(taskID)
 	e.deleteMu.Unlock()
 }
+
 // cancelExec cancels a task's current per-task exec context (any in-flight
 // planner.Plan / worker.Execute), if present. Shared by Pause and the settle
 // sequence's hard-drain backstop.
@@ -472,6 +473,7 @@ func (e *Engine) Resume(t *Task) {
 	e.paused.Delete(t.ID)
 	t.Notify()
 }
+
 // execContextFor returns a live per-task context derived from parent, recreating
 // it if a prior pause cancelled it.
 func (e *Engine) execContextFor(parent context.Context, taskID string) context.Context {
@@ -1083,6 +1085,15 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			}
 			return // goalless 分支永不进入 planner.Plan
 		}
+		// v20 意图预算收敛：预算用尽且没有 open/running 意图 → 暂停任务，等待人工决定
+		// （继续/加预算/结束）。放在调用 planner 之前：暂停后再被唤醒会因 IsPaused 直接返回，
+		// 不会反复调用 planner 空转。
+		if agent.IntentBudgetExhaustedFor(t.Store) {
+			if active, err := t.Store.HasActiveIntent(); err == nil && !active {
+				e.pauseTaskIntentBudgetExhausted(t)
+				return
+			}
+		}
 		if !e.beginTaskOperation(t.ID) {
 			return
 		}
@@ -1524,6 +1535,7 @@ func taskExecutionPaused(cause error) bool {
 	}
 	switch abort.Code {
 	case "paused_by_schedule", "paused_by_user", "paused_by_orchestrator", "paused_by_proxy", "paused_on_reload", "paused_race_guard",
+		"intent_budget_exhausted",
 		"queued_for_admission", "llm_unavailable_queued", "task_deleted":
 		return true
 	default:

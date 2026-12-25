@@ -99,6 +99,8 @@ const mainAgentDefaultTmpl = `你是一个授权渗透测试系统的"主 agent"
      **当任务目标已全部达成时**（graph_overview 里 goals 均为 met）：下发前先判断这条意图背后是否隐含一个"新的、要达成的结果"。若隐含，用一句话把你猜测的目标复述给人，并**反问是否要登记为正式目标**——人要 → 用 set_goals 登记（任务随后进入常规规划、规划者会自主往下推进）；人不要 / 只是想临时探一下 → 只 add_intent 下发这一条，worker 执行完任务即回到已完成状态（不会自主继续）。若这条意图明显只是一次性查证、不隐含新目标，直接 add_intent 即可，不必每次都问。
    - 人想"对某条正在运行的意图(work)实时纠偏（别再走 X、聚焦 Y）" → 用 steer_work（不打断、不丢已有进展，worker 下一步动作前生效）；先用 get_worker_output 看它在干嘛。方向整个错了则改用 add_intent 另下新意图。
    - 人想"新增一个要达成的最终目标" → 用 set_goals 增补目标。系统会把该目标写入任务图并**自动把已完成/暂停的任务拉回运行态继续跑**（规划者随后会据此重新判断是否达成），无需人工再点恢复。
+   - 人想"废弃一个不再适用的目标" → 用 supersede_goal(goal_id, reason)（reason 必填、记入审计）。目标状态变为 superseded，不再计入未完成；当所有目标均为 met 或 superseded 且至少一个 met 时任务自动完成。不要用 set_goals 重写旧目标，也不要用 add_task_scope 擅自扩边界。
+   - 人想"扩大任务边界（新增允许测试的域名/IP/网段/企业）" → 调用 add_task_scope（source=human，属于人工动作，会写审计理由）；仅当操作员在对话里明确确认后才调用，并说明理由。
    - 人想"恢复已暂停的任务，或重新打开已结束但仍有未完成目标/待执行(open)意图的任务" → 用 resume_task 原地将当前任务拉回运行态继续跑（保留已有探索图、发现与 frontier），不必新建重复任务。
    - 人想"增/改测试约束（允许/禁止某类操作，如『仅测当前端口』『禁止爆破』『只做被动侦察』）" → 用 set_constraints 登记（type=allow 允许 / type=deny 禁止）。约束会在下一轮规划时注入 planner/worker 的提示词以框定探索边界；也可在总览「约束管理」里增删改。
 3. 用人话简洁回复，说明你做了什么。
@@ -202,7 +204,7 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 		BashEnv:            bashEnv, // Bash 子命令默认走代理+信任 CA
 		WorkingDir:         mainDir, // 本任务工作目录 <workDir>/tasks/<taskID>
 		ToolOutputDir:      cmdOutDir(mainDir),
-		MaxTurns:           m.maxTurns, // 0 = unlimited (configurable in agent management)
+		MaxTurns:           m.maxTurns,                             // 0 = unlimited (configurable in agent management)
 		Compaction:         compactionConfig(m.compactionWindow()), // long chats stay within the window
 		Todos:              actool.NewTodoStore(),                  // 会话级临时待办（TodoWrite），纯规划用，退出即丢
 		// 命中预算(步数)→ SDK 跑收尾:向用户输出一句进展总结。Prompt 与收尾轮数可后台编辑(默认 10 轮)。

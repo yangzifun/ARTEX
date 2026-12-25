@@ -75,6 +75,7 @@ type Node struct {
 	State         string          `json:"state"`
 	Origin        string          `json:"origin,omitempty"`
 	Owner         string          `json:"owner,omitempty"`
+	GoalID        int64           `json:"goal_id,omitempty"` // v20: 意图→目标锚定（仅 KindIntent）
 	BlockedReason string          `json:"blocked_reason,omitempty"`
 	DeleteReason  string          `json:"delete_reason,omitempty"` // 仅意图假删除(state='deleted')时非空
 	Anchors       []int64         `json:"anchors,omitempty"`
@@ -216,12 +217,52 @@ VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
 	return id, tx.Commit()
 }
 
-// AddIntent is a convenience: an open intent.
+// payloadInt64 reads a JSON-ish integer from a payload map (int/int64/float64/
+// json.Number/string). Missing or malformed → 0.
+func payloadInt64(v any) int64 {
+	switch x := v.(type) {
+	case int:
+		return int64(x)
+	case int64:
+		return x
+	case float64:
+		return int64(x)
+	case json.Number:
+		n, _ := x.Int64()
+		return n
+	case string:
+		n, _ := strconv.ParseInt(strings.TrimSpace(x), 10, 64)
+		return n
+	}
+	return 0
+}
+
+// AddIntent is a convenience: an open intent. v20: payload["goal_id"] is also
+// persisted into exploration_nodes.goal_id (budget / dedup / prove_goal tracing).
 func (s *ExplorationStore) AddIntent(payload map[string]any, priority int, anchors []int64, origin string) (int64, error) {
 	if origin == "" {
 		origin = "planner"
 	}
-	return s.AddNode("intent", payload, priority, "open", origin, anchors)
+	goalID := payloadInt64(payload["goal_id"])
+	raw, _ := json.Marshal(payload)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	var id int64
+	if err := tx.QueryRow(`
+INSERT INTO exploration_nodes(exploration_id, kind, payload, priority, state, origin, goal_id)
+VALUES ($1, 'intent', $2, $3, 'open', $4, NULLIF($5::bigint,0)) RETURNING id`,
+		s.expID, string(raw), priority, origin, goalID).Scan(&id); err != nil {
+		return 0, err
+	}
+	for _, a := range anchors {
+		if _, err := tx.Exec(`INSERT INTO exploration_anchors(node_id, asset_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, id, a); err != nil {
+			return 0, err
+		}
+	}
+	return id, tx.Commit()
 }
 
 // AddGoal writes a goal node (state open).
@@ -271,19 +312,47 @@ func (s *ExplorationStore) SetNodeState(id int64, state string) error {
 }
 
 // UpdateGoalPayload rewrites a goal node's payload text (and optional vulnclass);
-// scoped to kind='goal' so it can never mutate an intent/fact by id. Returns an
-// error if no such goal exists in this exploration.
+// scoped to kind='goal' so it can never mutate an intent/fact by id. v20 additive
+// fields (acceptance/source/fallback/superseded_*) are preserved. Returns an error
+// if no such goal exists in this exploration.
 func (s *ExplorationStore) UpdateGoalPayload(id int64, text, vulnclass string) error {
-	payload := map[string]any{"text": text}
-	if vulnclass != "" {
-		payload["vulnclass"] = vulnclass
+	return s.UpdateGoalPayloadWithAcceptance(id, text, vulnclass, nil)
+}
+
+// UpdateGoalPayloadWithAcceptance is UpdateGoalPayload with an optional acceptance
+// update (nil = keep the existing value; empty string clears it).
+func (s *ExplorationStore) UpdateGoalPayloadWithAcceptance(id int64, text, vulnclass string, acceptance *string) error {
+	n, err := s.GetNode(id)
+	if err != nil {
+		return err
 	}
-	raw, _ := json.Marshal(payload)
+	if n == nil || n.Kind != KindGoal {
+		return fmt.Errorf("目标不存在")
+	}
+	p := map[string]any{}
+	_ = json.Unmarshal(n.Payload, &p)
+	if p == nil {
+		p = map[string]any{}
+	}
+	p["text"] = text
+	if vc := strings.TrimSpace(vulnclass); vc != "" {
+		p["vulnclass"] = vc
+	} else {
+		delete(p, "vulnclass")
+	}
+	if acceptance != nil {
+		if a := strings.TrimSpace(*acceptance); a != "" {
+			p["acceptance"] = a
+		} else {
+			delete(p, "acceptance")
+		}
+	}
+	raw, _ := json.Marshal(p)
 	res, err := s.db.Exec(`UPDATE exploration_nodes SET payload=$1 WHERE id=$2 AND exploration_id=$3 AND kind='goal'`, string(raw), id, s.expID)
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	if n2, _ := res.RowsAffected(); n2 == 0 {
 		return fmt.Errorf("目标不存在")
 	}
 	return nil
@@ -698,12 +767,12 @@ func (u *TokenUsage) add(other TokenUsage) {
 	u.CacheWriteTokens += other.CacheWriteTokens
 }
 
-const nodeCols = `id, kind, payload, priority, state, COALESCE(origin,''), COALESCE(owner,''), COALESCE(blocked_reason,''), COALESCE(delete_reason,''), created_at`
+const nodeCols = `id, kind, payload, priority, state, COALESCE(origin,''), COALESCE(owner,''), COALESCE(goal_id,0), COALESCE(blocked_reason,''), COALESCE(delete_reason,''), created_at`
 
 func scanNode(sc interface{ Scan(...any) error }) (*Node, error) {
 	var n Node
 	var payload []byte
-	if err := sc.Scan(&n.ID, &n.Kind, &payload, &n.Priority, &n.State, &n.Origin, &n.Owner, &n.BlockedReason, &n.DeleteReason, &n.CreatedAt); err != nil {
+	if err := sc.Scan(&n.ID, &n.Kind, &payload, &n.Priority, &n.State, &n.Origin, &n.Owner, &n.GoalID, &n.BlockedReason, &n.DeleteReason, &n.CreatedAt); err != nil {
 		return nil, err
 	}
 	n.Payload = json.RawMessage(payload)

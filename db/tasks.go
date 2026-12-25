@@ -348,8 +348,8 @@ WITH requested(company_id, position) AS (
     SELECT company_id, position
     FROM unnest($2::bigint[]) WITH ORDINALITY AS requested(company_id, position)
 ), inserted AS (
-    INSERT INTO task_scope(task_id, kind, company_id, source, reason)
-    SELECT $1, 'company', companies.id, 'manual', '任务创建时关联企业'
+    INSERT INTO task_scope(task_id, kind, company_id, source, boundary, reason)
+    SELECT $1, 'company', companies.id, 'manual', true, '任务创建时关联企业'
     FROM requested
     JOIN companies ON companies.id=requested.company_id
     ORDER BY requested.position

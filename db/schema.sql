@@ -176,6 +176,7 @@ CREATE TABLE IF NOT EXISTS exploration_nodes (
     state          TEXT NOT NULL DEFAULT 'open',
     origin         TEXT,
     owner          TEXT,
+    goal_id        BIGINT,
     blocked_reason TEXT,
     delete_reason  TEXT,
     created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -185,7 +186,7 @@ CREATE TABLE IF NOT EXISTS exploration_nodes (
     CONSTRAINT ck_node_state CHECK (
         (kind='begin'   AND state IN ('open')) OR
         (kind='intent'  AND state IN ('open','running','paused','done','blocked','exhausted','stopped','deleted')) OR
-        (kind='goal'    AND state IN ('open','met','abandoned')) OR
+        (kind='goal'    AND state IN ('open','met','abandoned','superseded')) OR
         (kind='fact'    AND state IN ('confirmed','dismissed','origin')) OR
         (kind='finding' AND state IN ('confirmed','dismissed')) OR
         (kind='hint'    AND state IN ('active','consumed')) OR
@@ -195,6 +196,8 @@ CREATE TABLE IF NOT EXISTS exploration_nodes (
 ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS blocked_reason TEXT;
 -- 意图假删除(soft delete):state='deleted' 时,delete_reason 记用户填写的删除原因。
 ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS delete_reason TEXT;
+-- v20: 意图→目标锚定（仅 kind='intent' 写入；旧数据为 NULL，prove_goal 对旧数据降级 warn 放行）。
+ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS goal_id BIGINT;
 -- cold-digest (§2.3/§5.3): content_version bumps on any change that could alter a
 -- digest body (summary/state/confidence); cold_since_round stamps the planner round
 -- a node most recently went from "has a live downstream branch" to none (NULL = hot).
@@ -215,33 +218,25 @@ BEGIN
     END IF;
 END $$;
 -- ck_node_state: recreate when it lacks the 'paused' (older), 'superseded' (digest rev),
--- or 'deleted' (intent soft-delete rev) branches.
-DO $$
-BEGIN
-    IF EXISTS (
-        SELECT 1 FROM pg_constraint
-        WHERE conrelid='exploration_nodes'::regclass
-          AND conname='ck_node_state'
-          AND (pg_get_constraintdef(oid) NOT LIKE '%paused%'
-               OR pg_get_constraintdef(oid) NOT LIKE '%superseded%'
-               OR pg_get_constraintdef(oid) NOT LIKE '%deleted%')
-    ) THEN
-        ALTER TABLE exploration_nodes DROP CONSTRAINT ck_node_state;
-        ALTER TABLE exploration_nodes ADD CONSTRAINT ck_node_state CHECK (
-            (kind='begin'   AND state IN ('open')) OR
-            (kind='intent'  AND state IN ('open','running','paused','done','blocked','exhausted','stopped','deleted')) OR
-            (kind='goal'    AND state IN ('open','met','abandoned')) OR
-            (kind='fact'    AND state IN ('confirmed','dismissed','origin')) OR
-            (kind='finding' AND state IN ('confirmed','dismissed')) OR
-            (kind='hint'    AND state IN ('active','consumed')) OR
-            (kind='digest'  AND state IN ('active','superseded'))
-        );
-    END IF;
-END $$;
+-- 'deleted' (intent soft-delete rev), or goal 'superseded' (v20) branches. v20 rebuilds
+-- the constraint unconditionally (idempotent, startup-only DDL) so goal superseded is
+-- accepted even though the digest branch already contained the word 'superseded'.
+ALTER TABLE exploration_nodes DROP CONSTRAINT IF EXISTS ck_node_state;
+ALTER TABLE exploration_nodes ADD CONSTRAINT ck_node_state CHECK (
+    (kind='begin'   AND state IN ('open')) OR
+    (kind='intent'  AND state IN ('open','running','paused','done','blocked','exhausted','stopped','deleted')) OR
+    (kind='goal'    AND state IN ('open','met','abandoned','superseded')) OR
+    (kind='fact'    AND state IN ('confirmed','dismissed','origin')) OR
+    (kind='finding' AND state IN ('confirmed','dismissed')) OR
+    (kind='hint'    AND state IN ('active','consumed')) OR
+    (kind='digest'  AND state IN ('active','superseded'))
+);
 CREATE INDEX IF NOT EXISTS idx_expnodes_part     ON exploration_nodes(exploration_id, kind);
 CREATE INDEX IF NOT EXISTS idx_expnodes_frontier ON exploration_nodes(exploration_id, priority DESC)
     WHERE kind='intent' AND state='open';
 CREATE INDEX IF NOT EXISTS idx_expnodes_created  ON exploration_nodes(created_at DESC);
+-- v20: 按 goal 聚合意图计数（预算 / 去重 / 验收结构校验）。
+CREATE INDEX IF NOT EXISTS idx_expnodes_goal ON exploration_nodes(exploration_id, kind, goal_id);
 DROP TRIGGER IF EXISTS trg_expnodes_upd ON exploration_nodes;
 CREATE TRIGGER trg_expnodes_upd BEFORE UPDATE ON exploration_nodes
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
@@ -764,11 +759,13 @@ WHERE t.active_llm_profile_id IS NULL
   AND t.llm_profile_id IS NOT NULL
   AND EXISTS (SELECT 1 FROM task_llm_profiles x WHERE x.task_id=t.id AND x.profile_id=t.llm_profile_id);
 
--- 任务测试范围（资产覆盖度的分母 + 授权边界）。
---   自动填(source='auto')：insertAssets 顶层按 worker 显式插入的资产类型加保守范围
+-- 任务测试范围（资产覆盖度的分母 + 任务级授权边界 v20）。
+--   自动填(source='auto', boundary=FALSE)：insertAssets 顶层按 worker 显式插入的资产类型加保守范围
 --     （root_domain→root_domain，subdomain/service/endpoint→subdomain(host)，ip→ip）；
 --     side-effect 派生的资产不入范围（钩子在 handler 顶层，派生在 db 层内部）。
---   agent 填(source='agent')：add_task_scope 加 company/root_domain/subdomain/ip。
+--   goals 拆解器(source='goals', boundary=TRUE)：从 goal/description 抽取的授权边界。
+--   人工入口(source='manual'/'human'/'company', boundary=TRUE)：测试资产页/关联企业/主 agent 对话。
+--   planner 不再能扩边界（add_task_scope 已从 PlannerTools 移除）；历史 agent 行一次性回填为边界。
 -- 覆盖度 = 匹配 active 行的 assets（分母）中，被 fact 节点锚定过的占比（分子）。
 CREATE TABLE IF NOT EXISTS task_scope (
     id          BIGSERIAL PRIMARY KEY,
@@ -778,15 +775,34 @@ CREATE TABLE IF NOT EXISTS task_scope (
     domain      TEXT,          -- root_domain / subdomain
     net         CIDR,          -- ip / cidr
     value       TEXT,          -- icp / keyword
-    source      TEXT NOT NULL DEFAULT 'auto' CHECK (source IN ('auto','agent','manual')),
+    source      TEXT NOT NULL DEFAULT 'auto' CHECK (source IN ('auto','agent','manual','goals','human','planner','company')),
+    boundary    BOOLEAN NOT NULL DEFAULT FALSE,
     reason      TEXT,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 -- 旧库升级：扩展任务范围，使其与企业范围的单文本框识别能力一致。
 ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS value TEXT;
+-- v20：授权边界标记。TRUE=参与任务级硬闸与 egress 拦截；FALSE=仅覆盖度分母。
+ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS boundary BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE task_scope DROP CONSTRAINT IF EXISTS task_scope_kind_check;
 ALTER TABLE task_scope ADD CONSTRAINT task_scope_kind_check
     CHECK (kind IN ('company','root_domain','subdomain','ip','cidr','icp','keyword'));
+-- v20：source 取值扩展（goals/human/planner/company）。旧库的 source CHECK 是内联匿名约束，
+-- 按定义定位后重建；每次启动幂等。
+DO $$
+DECLARE cname text;
+BEGIN
+    FOR cname IN
+        SELECT conname FROM pg_constraint
+        WHERE conrelid='task_scope'::regclass AND contype='c'
+          AND pg_get_constraintdef(oid) LIKE '%source%'
+    LOOP
+        EXECUTE 'ALTER TABLE task_scope DROP CONSTRAINT ' || quote_ident(cname);
+    END LOOP;
+    ALTER TABLE task_scope DROP CONSTRAINT IF EXISTS task_scope_source_check;
+    ALTER TABLE task_scope ADD CONSTRAINT task_scope_source_check
+        CHECK (source IN ('auto','agent','manual','goals','human','planner','company'));
+END $$;
 -- 去重：同一 task 的同一条范围只存一次（自动填批量插入靠它幂等）。
 DROP INDEX IF EXISTS uq_task_scope;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_task_scope_v2 ON task_scope(
@@ -794,6 +810,16 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_task_scope_v2 ON task_scope(
 CREATE INDEX IF NOT EXISTS idx_ts_domain  ON task_scope(domain) WHERE kind IN ('root_domain','subdomain');
 CREATE INDEX IF NOT EXISTS idx_ts_net     ON task_scope USING GIST(net inet_ops) WHERE kind IN ('ip','cidr');
 CREATE INDEX IF NOT EXISTS idx_ts_company ON task_scope(company_id) WHERE kind = 'company';
+CREATE INDEX IF NOT EXISTS idx_ts_task_boundary ON task_scope(task_id, boundary);
+-- v20：旧数据回填（一次性）。历史 manual/company/agent 行视作授权边界；auto 保持 FALSE。
+-- settings 标记确保只跑一次：新写入的 agent/auto 行（boundary=false）不会被下次启动误提升。
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM settings WHERE key='task_boundary_backfill_v1') THEN
+        UPDATE task_scope SET boundary=TRUE WHERE boundary=FALSE AND source IN ('manual','company','agent');
+        INSERT INTO settings(key,value) VALUES ('task_boundary_backfill_v1','done') ON CONFLICT (key) DO NOTHING;
+    END IF;
+END $$;
 
 -- =====================================================================
 -- E. Agents / 提示词模板 / 变量目录

@@ -2,10 +2,12 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 )
 
@@ -26,7 +28,14 @@ func (s *Server) listGoals(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"goals": goalDTOs(goals)})
+	counts, _ := t.Store.IntentCountsByGoal()
+	dtos := goalDTOs(goals)
+	for i := range dtos {
+		gid, _ := strconv.ParseInt(dtos[i].ID, 10, 64)
+		c := counts[gid]
+		dtos[i].Intents = &GoalIntentCountsDTO{Open: c.Open, Running: c.Running, Done: c.Done}
+	}
+	writeJSON(w, 200, map[string]any{"goals": dtos})
 }
 
 // addGoal 人工新增一个目标:落库(挂到任务根 spawns 下)→ 记一条「新增了目标」触发唤醒
@@ -44,8 +53,9 @@ func (s *Server) addGoal(w http.ResponseWriter, r *http.Request) {
 	defer s.engine.decInflight(t.ID)
 
 	var body struct {
-		Text      string `json:"text"`
-		VulnClass string `json:"vulnclass"`
+		Text       string `json:"text"`
+		VulnClass  string `json:"vulnclass"`
+		Acceptance string `json:"acceptance"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, 400, "invalid JSON")
@@ -56,9 +66,12 @@ func (s *Server) addGoal(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "目标内容不能为空")
 		return
 	}
-	payload := map[string]any{"text": text}
+	payload := map[string]any{"text": text, "source": "human"} // v20: 人工新增
 	if vc := strings.TrimSpace(body.VulnClass); vc != "" {
 		payload["vulnclass"] = vc
+	}
+	if a := strings.TrimSpace(body.Acceptance); a != "" {
+		payload["acceptance"] = a
 	}
 	id, err := t.Store.AddGoal(payload, "human")
 	if err != nil {
@@ -98,8 +111,9 @@ func (s *Server) editGoal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Text      string `json:"text"`
-		VulnClass string `json:"vulnclass"`
+		Text       string  `json:"text"`
+		VulnClass  string  `json:"vulnclass"`
+		Acceptance *string `json:"acceptance"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, 400, "invalid JSON")
@@ -120,7 +134,7 @@ func (s *Server) editGoal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	oldText := goalDTO(node).Text
-	if err := t.Store.UpdateGoalPayload(gid, text, strings.TrimSpace(body.VulnClass)); err != nil {
+	if err := t.Store.UpdateGoalPayloadWithAcceptance(gid, text, strings.TrimSpace(body.VulnClass), body.Acceptance); err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
@@ -169,4 +183,71 @@ func (s *Server) deleteGoal(w http.ResponseWriter, r *http.Request) {
 	}
 	t.NotifyGoalDeleted(text) // 记「人删除了该目标:…」触发并唤醒 planner(不复活任务)
 	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// supersedeGoal 人工废弃一个 open 目标（state=superseded；reason 必填，审计）：
+// 目标不再计入未完成；当所有目标均为 met/superseded 且至少 1 个 met 时自动完成。
+// 目标页「废弃目标（需理由）」与主 agent 的 supersede_goal 工具共用同一 db 语义。
+func (s *Server) supersedeGoal(w http.ResponseWriter, r *http.Request) {
+	t, ok := s.m.Task(r.PathValue("id"))
+	if !ok {
+		writeErr(w, 404, "task not found")
+		return
+	}
+	if !s.engine.beginTaskOperation(t.ID) {
+		writeErr(w, 409, "任务正在删除，无法废弃目标")
+		return
+	}
+	defer s.engine.decInflight(t.ID)
+	gid, err := strconv.ParseInt(r.PathValue("gid"), 10, 64)
+	if err != nil || gid <= 0 {
+		writeErr(w, 400, "bad goal id")
+		return
+	}
+	var body struct {
+		Reason string `json:"reason"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, 400, "invalid JSON")
+		return
+	}
+	reason := strings.TrimSpace(body.Reason)
+	if reason == "" {
+		writeErr(w, 400, "废弃目标必须填写理由")
+		return
+	}
+	node, err := t.Store.GetNode(gid)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if node == nil || node.Kind != db.KindGoal {
+		writeErr(w, 404, "目标不存在")
+		return
+	}
+	if err := t.Store.SupersedeGoal(gid, reason); err != nil {
+		writeErr(w, 409, err.Error())
+		return
+	}
+	_, _ = t.Store.AppendActivity(db.Activity{Worker: "mainagent", Kind: "text",
+		Summary: fmt.Sprintf("目标 #%d 已废弃（superseded）：%s", gid, reason)})
+	// 所有目标均 met/superseded 且至少 1 met → auto-done（并取消在跑 worker）。
+	if goals, e := t.Store.ListByKind(db.KindGoal, 1000); e == nil {
+		if ok, met := agent.GoalsResolvedForDone(goals); ok && met > 0 {
+			if e2 := s.m.SetTaskStatus(t.ID, "done"); e2 != nil {
+				writeErr(w, 500, e2.Error())
+				return
+			}
+			s.engine.cancelExec(t.ID, agent.AbortGoalMet)
+			s.engine.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
+				Summary: fmt.Sprintf("所有目标均已 met/superseded（%d met），任务判定完成", met)})
+		}
+	}
+	t.Notify() // 唤醒 planner 按新目标状态重判
+	updated, _ := t.Store.GetNode(gid)
+	if updated == nil {
+		writeErr(w, 500, "目标更新后读取失败")
+		return
+	}
+	writeJSON(w, 200, goalDTO(updated))
 }

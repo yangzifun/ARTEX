@@ -335,10 +335,11 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		s.seedCredentialProcessor()
 		go s.runCredentialProcessor()
 	}
-	s.wireInterceptReviewer()  // LLM 兜底审批:未命中拦截规则的命令交给模型判定
-	s.wireVulnhubPrompt()      // 峰巢独立客户端口径（未配置 vulnHub 时 no-op）
-	s.startVulnhubHeartbeat()  // M5: ARTEX 中心心跳（未配置 vulnhub 时 no-op，非阻塞）
-	s.startVulnhubScope(s.ctx) // M4: 项目范围硬守卫（未配置/关闭时 no-op；fail-closed）
+	s.wireInterceptReviewer()        // LLM 兜底审批:未命中拦截规则的命令交给模型判定
+	s.wireVulnhubPrompt()            // 峰巢独立客户端口径（未配置 vulnHub 时 no-op）
+	s.startVulnhubHeartbeat()        // M5: ARTEX 中心心跳（未配置 vulnhub 时 no-op，非阻塞）
+	s.installTaskBoundaryGuard()     // v20: 任务级目标边界硬闸（独立于 scopeGuard，始终安装）
+	s.startVulnhubScope(s.ctx)       // M4: 项目范围硬守卫（未配置/关闭时 no-op；fail-closed）
 	s.startVulnhubFailedRetry(s.ctx) // 失败提交自动重试（瞬时错误；有上限、遵守授权/绑定/熔断）
 	return s
 }
@@ -939,6 +940,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/tasks/{id}/goals", s.addGoal)                        // 目标管理:人工新增目标(复活任务)
 	mux.HandleFunc("PATCH /api/tasks/{id}/goals/{gid}", s.editGoal)                // 目标管理:修改目标(复活任务)
 	mux.HandleFunc("DELETE /api/tasks/{id}/goals/{gid}", s.deleteGoal)             // 目标管理:硬删除目标(不复活)
+	mux.HandleFunc("POST /api/tasks/{id}/goals/{gid}/supersede", s.supersedeGoal)  // v20 目标管理:人工废弃目标(需理由)
 	mux.HandleFunc("GET /api/tasks/{id}/constraints", s.listConstraints)           // 约束管理:列出本任务操作约束
 	mux.HandleFunc("POST /api/tasks/{id}/constraints", s.addConstraint)            // 约束管理:新增约束(不通知 planner)
 	mux.HandleFunc("PATCH /api/tasks/{id}/constraints/{cid}", s.editConstraint)    // 约束管理:修改约束
@@ -1610,6 +1612,7 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 		dto.GoalsTotal = metric.Goals.Total
 		dto.GoalsMet = metric.Goals.Met
 		dto.InFlight = metric.RunningIntents
+		s.applyTaskGovernanceDTO(&dto, t)
 		dto.DistinctFindings = distinct[t.ID]
 		dto.Findings = FindingSeverityDTO{
 			Critical: metric.Findings.Critical,
@@ -2119,6 +2122,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	}
 	dto := taskDTO(t, s.resolvedTaskStatus(t))
 	s.applyTaskProxyDTO(&dto)
+	s.applyTaskGovernanceDTO(&dto, t)
 	writeJSON(w, 201, dto)
 }
 
@@ -2499,6 +2503,7 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 	archiveBlockers, _ := s.m.PG().TaskArchiveBlockers()
 	applyTaskArchiveBlocker(&dto, archiveBlockers)
 	s.applyTaskProxyDTO(&dto)
+	s.applyTaskGovernanceDTO(&dto, t)
 	writeJSON(w, 200, dto)
 }
 
@@ -2646,6 +2651,8 @@ func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	invalidateTaskBoundaryCache(taskID) // 操作员手工加边界：立即生效，不等 3s 缓存
+	log.Printf("[task-boundary] task=%s manual boundary added: kind=%s boundary=true reason=%q (operator)", t.ID, ts.Kind, body.Reason)
 	writeJSON(w, 200, ts)
 }
 
@@ -2675,6 +2682,8 @@ func (s *Server) taskScopeDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "scope row not found")
 		return
 	}
+	invalidateTaskBoundaryCache(taskID) // 操作员删除边界：立即生效
+	log.Printf("[task-boundary] task=%s manual boundary scope #%d deleted (operator)", t.ID, scopeID)
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
@@ -4386,6 +4395,10 @@ func (s *Server) settingsPayload() map[string]any {
 		// 操作约束注入范围(默认都开):把本任务的 allow/deny 约束拼进对应 agent 的系统提示。
 		"constraints_inject_planner": s.constraintInjectPlanner(),
 		"constraints_inject_worker":  s.constraintInjectWorker(),
+		// v20 目标偏移治理：任务级边界硬闸 + 意图预算（env 覆盖优先生效；此处回显 effective 值）。
+		"task_boundary_guard":         s.taskBoundaryGuardEnabled(),
+		"task_intent_budget_default":  s.taskIntentBudgetDefault(),
+		"task_intent_budget_per_goal": s.taskIntentBudgetPerGoal(),
 		// 实验功能:noa 模型驱动上下文压缩(默认关)。开启后平台接入的四类 agent 由 noa
 		// 接管上下文压缩,取代内置 compaction;每 run 读一次,对之后启动的 run 生效。
 		"noa_compaction": s.m.NoaCompactionEnabled(),
@@ -4480,6 +4493,10 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		// 操作约束注入范围开关(默认都开);即时生效(planner/worker 每轮读),无需重建 agent。
 		ConstraintsInjectPlanner *bool `json:"constraints_inject_planner"`
 		ConstraintsInjectWorker  *bool `json:"constraints_inject_worker"`
+		// v20 目标偏移治理：任务级边界硬闸 + 意图预算（0=关闭该预算上限）。
+		TaskBoundaryGuard       *bool `json:"task_boundary_guard"`
+		TaskIntentBudgetDefault *int  `json:"task_intent_budget_default"`
+		TaskIntentBudgetPerGoal *int  `json:"task_intent_budget_per_goal"`
 		// 实验功能:noa 上下文压缩开关(默认关);每 run 读,对之后启动的 run 生效,无需重建 agent。
 		NoaCompaction *bool `json:"noa_compaction"`
 		// 漏洞 IM 推送的全局项。三者都由投递引擎每轮读一次，改完即时生效，
@@ -4512,6 +4529,35 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.ConstraintsInjectWorker != nil {
 		if err := s.m.pg.SetBool(settingConstraintsInjectWorker, *req.ConstraintsInjectWorker); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
+	if req.TaskBoundaryGuard != nil {
+		if err := s.m.pg.SetBool(settingTaskBoundaryGuard, *req.TaskBoundaryGuard); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		invalidateAllTaskBoundaryCache() // 立即对下一次工具调用生效（无需等 3s 缓存）
+	}
+	if req.TaskIntentBudgetDefault != nil {
+		n := *req.TaskIntentBudgetDefault
+		if n < 0 || n > 10000 {
+			writeErr(w, 400, "task_intent_budget_default 需在 0 到 10000 之间（0=关闭预算）")
+			return
+		}
+		if err := s.m.pg.SetSetting(settingTaskIntentBudgetDefault, strconv.Itoa(n)); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
+	if req.TaskIntentBudgetPerGoal != nil {
+		n := *req.TaskIntentBudgetPerGoal
+		if n < 0 || n > 10000 {
+			writeErr(w, 400, "task_intent_budget_per_goal 需在 0 到 10000 之间（0=关闭单目标预算）")
+			return
+		}
+		if err := s.m.pg.SetSetting(settingTaskIntentBudgetPerGoal, strconv.Itoa(n)); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}

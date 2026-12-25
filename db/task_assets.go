@@ -172,9 +172,10 @@ func (s *AssetStore) RegisterTaskAssetScopes(taskID int64, inputs []ScopeInput) 
 	scoped := &AssetStore{db: s.db, company: s.company, tx: tx}
 	for _, rule := range parsed {
 		taskScope := TaskScope{
-			TaskID: taskID,
-			Source: "manual",
-			Reason: manualTaskScopeSummary,
+			TaskID:   taskID,
+			Source:   "manual",
+			Reason:   manualTaskScopeSummary,
+			Boundary: true, // 操作员在任务测试资产页手工加的范围 = 授权边界
 		}
 		var assetID int64
 		switch rule.Kind {

@@ -14,8 +14,10 @@ import (
 )
 
 type goalSpec struct {
-	Text      string
-	VulnClass string
+	Text       string
+	VulnClass  string
+	Acceptance string
+	Fallback   bool
 }
 
 // launchTask runs the shared post-creation sequence for a task created via ANY
@@ -450,7 +452,7 @@ func (s *Server) createGoals(ctx context.Context, t *Task, emit func(db.Activity
 	s.engine.EndLLMCall(t.ID)
 	for _, g := range decomposed {
 		if strings.TrimSpace(g.Text) != "" {
-			specs = append(specs, goalSpec{Text: g.Text, VulnClass: g.VulnClass})
+			specs = append(specs, goalSpec{Text: g.Text, VulnClass: g.VulnClass, Acceptance: g.Acceptance, Fallback: g.Fallback})
 		}
 	}
 	if len(specs) == 0 {
@@ -460,11 +462,12 @@ func (s *Server) createGoals(ctx context.Context, t *Task, emit func(db.Activity
 		if g := strings.TrimSpace(t.Goal); g != "" {
 			log.Printf("[goals] task %s: LLM 目标拆解无产出，回退为「原始目标作为单目标」", t.ID)
 			origin, _ := t.Store.OriginFactID()
-			id, _ := t.Store.AddNode(db.KindGoal, map[string]any{"text": g}, 0, "open", "system", nil)
+			// v20: 原文回退目标标 fallback:true（UI 标黄提示人工确认验收标准）；无 acceptance。
+			id, _ := t.Store.AddNode(db.KindGoal, map[string]any{"text": g, "fallback": true, "source": "human"}, 0, "open", "system", nil)
 			if origin > 0 && id > 0 {
 				_ = t.Store.Link(origin, db.RelSpawns, id) // goal descends from the task root (origin fact)
 			}
-			specs = []goalSpec{{Text: g}}
+			specs = []goalSpec{{Text: g, Fallback: true}}
 		}
 	}
 	return specs

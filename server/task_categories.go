@@ -163,7 +163,9 @@ func (s *Server) updateTaskCategory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	task, _ := s.m.Task(taskID)
-	writeJSON(w, http.StatusOK, taskDTO(task, s.resolvedTaskStatus(task)))
+	dto := taskDTO(task, s.resolvedTaskStatus(task))
+	s.applyTaskGovernanceDTO(&dto, task)
+	writeJSON(w, http.StatusOK, dto)
 }
 
 // batchCategoryItem reports one requested task. Unlike batch pause/resume there

@@ -433,16 +433,17 @@ func (t *ToolSet) addCompanyScope() actool.CoreTool {
 	)
 }
 
-// addTaskScope lets the plan agent add test scope to THE CURRENT TASK — the coverage
-// denominator and the task's authorization edge. Worker discoveries are auto-scoped
-// (precise host) by insertAssets; this tool is for DELIBERATELY WIDENING: pull a whole
-// root domain or whole company into scope, or add a specific subdomain / ip.
+// addTaskScope adds test scope to THE CURRENT TASK. v20: it writes the task's
+// authorization BOUNDARY (boundary=true) and is only exposed to the goals
+// decomposer (source='goals') and the main agent (source='human' — an operator
+// conversation is the human action). The planner no longer has this tool and can
+// never widen the boundary; worker auto-scope stays boundary=false (coverage only).
 func (t *ToolSet) addTaskScope() actool.CoreTool {
 	return writeTool(
 		"add_task_scope",
-		"把测试范围加入【本任务】——这是本任务的授权边界，也是资产测试覆盖度的分母。\n"+
+		"把测试范围加入【本任务】——这是本任务的【授权边界】（boundary=true），也是资产测试覆盖度的分母。\n"+
 			"kind 支持：company(整个公司名下资产) / root_domain(整个根域，含所有子域) / subdomain(单个精确子域) / ip / cidr / icp / keyword。\n"+
-			"说明：worker 逐个碰到的主机会被系统【自动】加进范围(精确子域)；本工具用于【主动扩大】——把整个根域/整个公司纳入，或补充指定某子域/IP。\n"+
+			"说明：worker 自动发现的资产只进入覆盖度（boundary=false），不会扩大授权边界；本工具用于【操作员/目标拆解器显式确认】的范围——把整个根域/整个公司纳入，或补充指定某子域/IP。\n"+
 			"value：company 传公司名或 id(公司须已存在)；root_domain/subdomain 传域名；ip/cidr 传 IP 或网段；icp/keyword 传备案号或企业关键词。\n"+
 			"务必给 reason 说明依据(可审计)。多条用 entries 数组。",
 		obj(map[string]any{
@@ -472,15 +473,24 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 			if len(items) == 0 {
 				items = []scopeEntry{a.scopeEntry}
 			}
+			// v20: 边界来源由调用者决定（不信任模型传入）。goals 拆解器→goals；
+			// 主 agent（人经对话）→human；其它调用者→agent（boundary=false，仅覆盖度）。
+			source := "agent"
+			switch t.worker {
+			case "goals":
+				source = "goals"
+			case "human", "mainagent":
+				source = "human"
+			}
 			var added []map[string]any
 			errs := map[string]string{}
 			for i, e := range items {
-				ts, err := t.as.AddAgentScope(t.taskID, strings.TrimSpace(e.Kind), e.Value, a.Reason, "agent")
+				ts, err := t.as.AddAgentScope(t.taskID, strings.TrimSpace(e.Kind), e.Value, a.Reason, source)
 				if err != nil {
 					errs[strconv.Itoa(i)] = err.Error()
 					continue
 				}
-				added = append(added, map[string]any{"kind": ts.Kind, "domain": ts.Domain, "net": ts.Net, "value": ts.Value, "company_id": ts.CompanyID})
+				added = append(added, map[string]any{"kind": ts.Kind, "domain": ts.Domain, "net": ts.Net, "value": ts.Value, "company_id": ts.CompanyID, "boundary": ts.Boundary, "source": ts.Source})
 			}
 			out := map[string]any{"added": added}
 			if len(errs) > 0 {
@@ -685,6 +695,8 @@ func (t *ToolSet) MainAgentTools() []actool.CoreTool {
 		t.insertAssets(), t.addCompanyScope(), t.listAssets(),
 		t.addFinding(), t.recordFact(), t.recordIntelligence(),
 		t.addTaskScope(),
+		// supersede_goal：人工（经主 agent 对话）废弃一个 open 目标（state=superseded，需理由，审计）。
+		t.supersedeGoal(),
 		// list_untested_assets：按需查本任务范围内未测资产(类型+分页)，自行决定补测。
 		t.listUntestedAssets(),
 	}

@@ -728,3 +728,14 @@ UI 对 `ARTEX_PROJECT_DENIED`/`PROJECT_AUTHORIZATION_REVOKED`/`PROJECT_AUTH_CHEC
 
 - `GET /api/health` 无需管理员 JWT（可选 Basic Auth 门仍适用）：返回 `{ok, version, vulnhub_heartbeat:{running,halted,consecutive_failures,failure_class?,backoff_seconds?,last_success_at?,next_attempt_at?}}`——**不含密钥/base_url/项目明细/错误正文**。
 - `GET /api/version` 保持管理员 JWT 鉴权不变。便于外部探活与档案核对。
+
+## 17. 目标偏移治理（v0.3.43-vulnhub.20，2026-12-26）
+
+> 本轮为 ARTEX **本地治理**，不改 `client/vulnhub` 契约（无新增/变更平台调用）；以下仅说明与峰巢项目授权的关系。完整说明见 `docs/GOAL-ALIGNMENT.md`。
+
+- **两层授权取交集**：`vulnhub.scopeGuard`（项目级，全局）保持原规则；v20 新增**任务级目标边界**（`task_scope.boundary=true`）。两者都存在时，工具调用必须同时通过；`scopeGuard=false` 时任务边界仍独立生效。
+- **错误码区分**：项目外 → 既有 `ARTEX_PROJECT_DENIED`；任务边界外 → 新本地错误码 `ARTEX_TASK_BOUNDARY_DENIED`（不提交峰巢）。两者都是平台范围治理决策，不是目标侧防御。
+- **egress 第二道闸**：录制代理出站对任务边界外 host 返回 `task #N target boundary: host not in task boundary`；**不覆盖 TUN 透明网关**（边界强制以工具层 + 录制代理为准）。
+- **边界来源**：goals 拆解器从目标/描述抽取（`source=goals`）、操作员手工（`manual`）、关联企业（`company`）、主 agent 经人确认（`human`）；`icp/keyword` 不参与硬匹配（只展示），仍由峰巢项目授权约束。worker 自动发现资产只进覆盖度（`boundary=false`），不再扩大授权边界；planner 不再拥有 `add_task_scope` / `add_company_scope`。
+- **无边界旧任务**：仅告警不阻断（legacy）。**开关**：`task_boundary_guard=false` / `ARTEX_TASK_BOUNDARY_GUARD=0` 一键回旧行为；`vulnhub.scopeGuard` 语义不变。
+- **意图预算/验收治理**：对峰巢提交契约无影响；`intent_budget_exhausted` 是任务级暂停原因，不代表提交或授权状态。

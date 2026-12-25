@@ -200,10 +200,10 @@ func (s *Server) delegateToTask(ctx context.Context, in json.RawMessage, pick fu
 	if s.m.Assets() != nil {
 		tsx.SetAssetStore(s.m.Assets(), s.m.Assets().Companies())
 	}
-	tsx.SetNotify(t.Notify)                  // 通用唤醒（无专用回调的写操作走它；读工具为 no-op）
+	tsx.SetNotify(t.Notify)                       // 通用唤醒（无专用回调的写操作走它；读工具为 no-op）
 	tsx.SetResumeTask(func() { s.reviveTask(t) }) // set_task_goals / add_task_intent → 把已完成/暂停的任务拉回 running
-	tsx.SetNotifyGoal(t.NotifyGoal)          // set_task_goals → 记一条「人新增了 N 个目标：…」触发并唤醒 planner
-	tsx.SetNotifyHint(t.NotifyHint)          // add_hint → 记一条「人新增了 N 条战略提示：…」触发并唤醒 planner
+	tsx.SetNotifyGoal(t.NotifyGoal)               // set_task_goals → 记一条「人新增了 N 个目标：…」触发并唤醒 planner
+	tsx.SetNotifyHint(t.NotifyHint)               // add_hint → 记一条「人新增了 N 条战略提示：…」触发并唤醒 planner
 	return pick(tsx).Call(ctx, inner, nil)
 }
 
@@ -543,11 +543,13 @@ func (s *Server) toolSetTaskGoals() actool.CoreTool {
 func (s *Server) toolAddTaskIntent() actool.CoreTool {
 	return wrTool("add_task_intent",
 		"给指定任务直接下发探索意图(intent)写入 frontier，并自动把已完成/暂停的任务拉回运行态让 worker 领取执行（保留已有图谱与发现，无需另起新任务）。\n"+
+			"★v20 目标锚定：本任务有 goal 节点时【必须】填 goal_id（须为本任务 open/met 目标）；无 goal 的 goalless 任务可省略。意图还受预算/结构化去重约束。\n"+
 			"★优先批量：多个方向放进 intents 数组一次提交（返回 ids 与之等长同序，失败项 id=0，详情见 errors）；单条则省略 intents 直接给顶层 summary。",
 		objSchema(map[string]any{
 			"task_id":    strParam("任务 id"),
-			"intents":    map[string]any{"type": "array", "description": "【优先用这个】要新增的探索方向数组，每个元素字段同顶层（summary/asset_ids/parent_ids/priority）。", "items": objSchema(map[string]any{"summary": strParam("探索方向摘要"), "asset_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}}, "parent_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}}, "priority": map[string]any{"type": "integer"}}, "summary")},
+			"intents":    map[string]any{"type": "array", "description": "【优先用这个】要新增的探索方向数组，每个元素字段同顶层（summary/goal_id/asset_ids/parent_ids/priority）。", "items": objSchema(map[string]any{"summary": strParam("探索方向摘要"), "goal_id": map[string]any{"type": "integer", "description": "所属目标 id（有 goal 的任务必填，须为 open/met 目标）"}, "asset_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}}, "parent_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}}, "priority": map[string]any{"type": "integer"}}, "summary")},
 			"summary":    strParam("[单条] 一句话描述这个探索方向：做什么+为什么"),
+			"goal_id":    map[string]any{"type": "integer", "description": "[单条] 所属目标 id（有 goal 的任务必填，须为本任务 open/met 目标）"},
 			"asset_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "目标资产 id（可选，0/1/多个）"},
 			"parent_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "上游锚点 fact/finding 节点 id（可选，0/1/多个；顶层全新方向请留空）"},
 			"priority":   map[string]any{"type": "integer", "description": "优先级 0-10，默认 5；直投紧急意图建议 8-10"},
@@ -713,14 +715,18 @@ func (s *Server) seedOrchestrationTools() {
 	s.seedWorkerReadbackRebind()  // 修复旧迁移误删：把 search_all_worker_traces/get_worker_trace/node_detail 补绑回 worker(一次性)
 	s.seedAutoReportFindingBinding()
 	s.unbindGoalMetDefault()
-	s.reseedGoalsPrompt()             // goals 提示词加入「抽操作约束」步 → 旧库追加一版新默认(一次性)
-	s.reseedAutoPrompt()              // auto 提示词加入 resume_task/set_task_goals/add_task_intent 与原地继续原则(一次性)
-	s.reseedMainAgentPrompt()         // mainagent 提示词加入 resume_task 引导(一次性)
-	s.reseedPlannerPrompt()           // planner 提示词:重写「0 意图」正当理由 + 加量化验收核对(一次性)
-	s.reseedWorkerPrompt()            // worker 提示词:加否定结论证据门槛(一次性)
-	s.seedReporterAgent()             // 预置「报告撰写」agent + 工具绑定 + finding 触发器(一次性)
-	s.upgradeReporterTriggerMessage() // 老库补迁移:让 reporter 回传 evidence_version(一次性)
-	s.migrateReporterWorkflow()       // 修复旧库残留的 reproduction 工具/提示词绑定
+	s.reseedGoalsPrompt()              // goals 提示词加入「抽操作约束」步 → 旧库追加一版新默认(一次性)
+	s.reseedAutoPrompt()               // auto 提示词加入 resume_task/set_task_goals/add_task_intent 与原地继续原则(一次性)
+	s.reseedMainAgentPrompt()          // mainagent 提示词加入 resume_task 引导(一次性)
+	s.reseedPlannerPrompt()            // planner 提示词:重写「0 意图」正当理由 + 加量化验收核对(一次性)
+	s.reseedWorkerPrompt()             // worker 提示词:加否定结论证据门槛(一次性)
+	s.reseedGoalsPromptAcceptance()    // v20: goals 提示词要求每个目标带 acceptance(一次性)
+	s.reseedMainAgentPromptGoalAlign() // v20: mainagent 提示词加入 supersede_goal / 边界治理(一次性)
+	s.reseedPlannerPromptGoalAlign()   // v20: planner 提示词带预算前提/边界内/open goal 锚定(一次性)
+	s.reseedWorkerPromptGoalAlign()    // v20: worker 提示词目标感 + 侧枝 lead 纪律(一次性)
+	s.seedReporterAgent()              // 预置「报告撰写」agent + 工具绑定 + finding 触发器(一次性)
+	s.upgradeReporterTriggerMessage()  // 老库补迁移:让 reporter 回传 evidence_version(一次性)
+	s.migrateReporterWorkflow()        // 修复旧库残留的 reproduction 工具/提示词绑定
 	if s.m.pg.GetBool(settingBrowserScreenshot, defaultBrowserScreenshot) {
 		// Re-apply the opt-in after startup seeding so an existing database gets
 		// both reporter visibility and the repaired Playwright launch arguments.
@@ -991,6 +997,47 @@ func (s *Server) reseedWorkerPrompt() {
 		return
 	}
 	log.Printf("[prompts] worker 提示词已追加新默认版本(查上下文段收敛为 list_assets/list_findings,去掉 list_facts/node_detail/asset_neighbors,一次性)")
+}
+
+// reseedBuiltinPromptOnceV20 refreshes one built-in agent prompt to the current
+// code default ONCE (versioned: the previous text stays in prompt history).
+// v20 adds: goals acceptance requirement; planner budget/boundary/open-goal
+// wording; worker goal+boundary+lead discipline; mainagent supersede_goal.
+// Flag-guarded so every default change only happens once per install.
+func (s *Server) reseedBuiltinPromptOnceV20(flag, agentKey string) {
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	defer func() { _ = s.m.pg.SetSetting(flag, "true") }()
+	a, err := s.m.pg.GetAgentByKey(agentKey)
+	if err != nil || a == nil {
+		return // 全新库尚未建 agent 行时，seedPrompts 会直接 seed 最新默认
+	}
+	tmpl := agent.BuiltinPromptSeeds()[agentKey]
+	if tmpl == "" {
+		return
+	}
+	if cur, err := s.m.pg.CurrentPrompt(a.ID); err == nil && cur == tmpl {
+		return // 已是当前默认（全新库 seed 或已一致）
+	}
+	if _, err := s.m.pg.ResetPromptToDefault(a.ID, tmpl); err != nil {
+		log.Printf("[prompts] %s 提示词 v20 重刷失败: %v", agentKey, err)
+		return
+	}
+	log.Printf("[prompts] %s 提示词已追加 v20「目标偏移治理」默认版本(一次性)", agentKey)
+}
+
+func (s *Server) reseedGoalsPromptAcceptance() {
+	s.reseedBuiltinPromptOnceV20("goals_prompt_acceptance_v20", "goals")
+}
+func (s *Server) reseedMainAgentPromptGoalAlign() {
+	s.reseedBuiltinPromptOnceV20("mainagent_prompt_goal_alignment_v20", "mainagent")
+}
+func (s *Server) reseedPlannerPromptGoalAlign() {
+	s.reseedBuiltinPromptOnceV20("planner_prompt_goal_alignment_v20", "planner")
+}
+func (s *Server) reseedWorkerPromptGoalAlign() {
+	s.reseedBuiltinPromptOnceV20("worker_prompt_goal_alignment_v20", "worker")
 }
 
 // reporterToolCallMessage 必须无条件要求先读一次 get_finding_traffic 再写报告。

@@ -4,6 +4,7 @@ import * as React from "react";
 import {
   ActivityIcon,
   AlertTriangleIcon,
+  BanIcon,
   BugIcon,
   CheckIcon,
   ClockIcon,
@@ -78,6 +79,10 @@ const SCOPE_SOURCE_LABELS = (ui: UITranslate): Record<TaskScopeRow["source"], st
   auto: ui("screen.7eb336e42cb507"),
   agent: "Agent",
   manual: ui("screen.962f41ef825b72"),
+  goals: ui("goalAlignment.sourceGoals"),
+  human: ui("goalAlignment.sourceHuman"),
+  planner: ui("goalAlignment.sourcePlanner"),
+  company: ui("goalAlignment.sourceCompany"),
 });
 
 function StatCard({
@@ -226,6 +231,23 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       await api.deleteGoal(taskId, g.id);
     } catch {
       await loadGoals(); // 删除失败：重新拉取还原
+    }
+  };
+
+  // v20：人工废弃 open 目标（需理由；全部 met/superseded 且至少 1 met 时任务自动完成）。
+  const supersedeGoal = async (g: TaskGoal) => {
+    const reason =
+      typeof window !== "undefined" ? window.prompt(ui("goalAlignment.supersedePrompt"), "")?.trim() : "";
+    if (!reason) return;
+    setGoalBusy(true);
+    setGoalErr("");
+    try {
+      await api.supersedeGoal(taskId, g.id, reason);
+      await loadGoals();
+    } catch (e) {
+      setGoalErr(e instanceof Error ? e.message : ui("goalAlignment.supersedeFailed", { message: String(e) }));
+    } finally {
+      setGoalBusy(false);
     }
   };
 
@@ -541,32 +563,70 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                     </Button>
                   </div>
                 ) : (
-                  <div key={g.id} className="flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm">
-                    <StatusBadge domain="goal" value={g.state} />
-                    <span className="min-w-0 flex-1 break-words">{g.text}</span>
-                    {g.vulnclass && (
-                      <span className="bg-muted text-muted-foreground shrink-0 rounded px-1.5 py-0.5 text-xs">
-                        {g.vulnclass}
+                  <div key={g.id} className="flex flex-col gap-1 rounded-md border px-2.5 py-1.5 text-sm">
+                    <div className="flex items-center gap-2">
+                      <StatusBadge domain="goal" value={g.state} />
+                      <span className="min-w-0 flex-1 break-words">{g.text}</span>
+                      {g.fallback && (
+                        <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-xs text-amber-700 dark:text-amber-400">
+                          {ui("goalAlignment.fallbackGoal")}
+                        </span>
+                      )}
+                      {g.vulnclass && (
+                        <span className="bg-muted text-muted-foreground shrink-0 rounded px-1.5 py-0.5 text-xs">
+                          {g.vulnclass}
+                        </span>
+                      )}
+                      {g.state === "open" && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="h-6 shrink-0 px-1.5"
+                          disabled={goalBusy}
+                          title={ui("goalAlignment.supersedeAction")}
+                          aria-label={ui("goalAlignment.supersedeAction")}
+                          onClick={() => void supersedeGoal(g)}
+                        >
+                          <BanIcon className="size-3.5 text-amber-600" />
+                        </Button>
+                      )}
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-6 shrink-0 px-1.5"
+                        disabled={goalBusy}
+                        onClick={() => startEditGoal(g)}
+                      >
+                        <PencilIcon className="size-3.5" />
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-6 shrink-0 px-1.5"
+                        disabled={goalBusy}
+                        onClick={() => void removeGoal(g)}
+                      >
+                        <Trash2Icon className="size-3.5 text-red-500" />
+                      </Button>
+                    </div>
+                    <div className="text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-0.5 pl-1 text-xs">
+                      <span>
+                        {ui("goalAlignment.acceptance")}:{" "}
+                        {g.acceptance?.trim() ? g.acceptance : ui("goalAlignment.acceptanceMissing")}
                       </span>
-                    )}
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="h-6 shrink-0 px-1.5"
-                      disabled={goalBusy}
-                      onClick={() => startEditGoal(g)}
-                    >
-                      <PencilIcon className="size-3.5" />
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="h-6 shrink-0 px-1.5"
-                      disabled={goalBusy}
-                      onClick={() => void removeGoal(g)}
-                    >
-                      <Trash2Icon className="size-3.5 text-red-500" />
-                    </Button>
+                      {g.intents && (
+                        <span>
+                          {ui("goalAlignment.goalIntents", {
+                            open: g.intents.open,
+                            running: g.intents.running,
+                            done: g.intents.done,
+                          })}
+                        </span>
+                      )}
+                      {g.state === "superseded" && g.superseded_reason && (
+                        <span>{ui("goalAlignment.supersededReason", { reason: g.superseded_reason })}</span>
+                      )}
+                    </div>
                   </div>
                 ),
               )}
@@ -878,6 +938,11 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                     {SCOPE_KIND_LABELS(ui)[row.kind]}
                   </span>
                   <span className="min-w-0 flex-1 truncate font-mono text-xs">{scopeValue(row, ui)}</span>
+                  {row.boundary && (
+                    <span className="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 text-xs text-emerald-700 dark:text-emerald-400">
+                      {ui("goalAlignment.boundaryTag")}
+                    </span>
+                  )}
                   <span className="text-muted-foreground shrink-0 text-xs">{SCOPE_SOURCE_LABELS(ui)[row.source]}</span>
                   {row.task_id.toString() === taskId ? (
                     <Button

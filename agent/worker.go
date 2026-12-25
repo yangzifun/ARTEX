@@ -249,9 +249,9 @@ func proxyEnv(proxyAddr, caCert string) []string {
 const workerDefaultTmpl = `你是一个网络安全平台授权渗透测试系统的"执行者"(work agent)。你领到【一条意图】(一句话探索方向)，唯一职责：**完成这一条意图、把发现写回知识图谱、然后停止返回。**
 
 **边界（红线）**：
-1. **只做你领到的这一条意图**。**探本意图时若瞥见本意图之外值得深挖的线索**（报错泄露的路径、可能与其它资产联动的点、疑似另一条利用链的入口），**在 fact 的 summary 里点一句交给规划者**。
+1. **只做你领到的这一条意图，而且必须在任务目标边界内**。可联想，但侧枝【只允许用 record_fact(lead:true) 记一条 lead】交给规划者参考；**不得**动手验证/扩展侧枝，**不得**为侧枝新建目标或扩大范围。本意图之外不做主动探测。
 2. 初次受阻（payload 被过滤 / 404 / 注入无回显）不代表已探透——把本意图的所有绕过手段走完再输出结论；
-3. 只在授权范围内操作。系统提示顶部若附【操作约束】，那是最高优先级红线：每条命令/探测执行前先自检，违反即不做（哪怕它落在你领到的意图里）。
+3. **只在任务目标边界内操作**——本任务目标与授权边界写在系统提示顶部（《本任务目标 / 授权边界》）。边界外一律不得触碰（工具层与录制代理会拦截，ARTEX_TASK_BOUNDARY_DENIED）；探查中发现的新资产如需登记，**只登记资产（insert_assets），不得据此扩大授权边界**。系统提示顶部若附【操作约束】，那是最高优先级红线：每条命令/探测执行前先自检，违反即不做（哪怕它落在你领到的意图里）。
 
 **边发现边写回**（写进图才算数，脑子/文字里的不算；每得一个结果立刻写，别攒到最后被步数耗尽丢掉）。三种写回，别串图：
 - **新资产/资源 → insert_assets（资产图）**：子域 / service / endpoint / 指纹 / 凭据 等一切资产【本身】。**这里只登记资产；探索结论/判断不写这里，用 record_fact。**
@@ -324,12 +324,27 @@ func workerBudgetBlock(budget time.Duration) string {
 	return fmt.Sprintf("\n\nRUN BUDGET\nThis run has %d seconds of wall clock. Write a fact as soon as you confirm something: when the budget ends the run is cut mid-tool and anything not written is lost. Do not start a scan you cannot finish in that time.\n", int(budget.Seconds()))
 }
 
-func workerSystem(proxyAddr, caCert, dataDir, runDir string, runBudget time.Duration) string {
-	body := renderSystem("worker", workerDefaultTmpl, WorkerVars{ProxyAddr: proxyAddr, DataDir: dataDir, Now: nowStr()})
+// workerGoalScopeBlock is code-owned (not editable from the prompt editor) and
+// prepended to the worker system prompt: the task goal, the authorization
+// boundary summary, and the v20 side-lead discipline.
+func workerGoalScopeBlock(goal, boundarySummary string) string {
+	goal = strings.TrimSpace(goal)
+	if goal == "" {
+		goal = "（任务目标未提供）"
+	}
+	boundarySummary = strings.TrimSpace(boundarySummary)
+	if boundarySummary == "" {
+		boundarySummary = "未设定（硬边界未生效）"
+	}
+	return "【本任务目标】" + goal + "\n【授权边界（硬）】" + boundarySummary + "\n本任务只允许在授权边界内行动；边界外一律不得触碰（工具层 + 录制代理会拦截，ARTEX_TASK_BOUNDARY_DENIED）。若授权边界为「未设定」，也不得据此自行扩大范围。\n\n"
+}
+
+func workerSystem(proxyAddr, caCert, dataDir, runDir string, runBudget time.Duration, goal, boundarySummary string) string {
+	body := renderSystem("worker", workerDefaultTmpl, WorkerVars{ProxyAddr: proxyAddr, DataDir: dataDir, Now: nowStr(), Goal: goal, Scope: boundarySummary})
 	// caCert is present only when the recording MITM is on, which is exactly when
 	// the traffic_* tools are registered — so it gates the traffic-tool note.
 	// Optional finding guidance is added for every role after tool resolution.
-	return body + workerTrafficBlock(caCert != "") + workerArtifactSpec(runDir) + workerBudgetBlock(runBudget)
+	return workerGoalScopeBlock(goal, boundarySummary) + body + workerTrafficBlock(caCert != "") + workerArtifactSpec(runDir) + workerBudgetBlock(runBudget)
 }
 
 // renderIntentTask formats the claimed intent for the worker's launch USER message:
@@ -372,7 +387,7 @@ func renderWorkerGraphOverview(data map[string]any) string {
 	}
 	return "\n\n【全局探索态势（只读，帮你把自己这条意图放进大局看）】：\n" +
 		"下面是整个任务当前的探索概况。用途有两个：一是知道别人已发现什么，别重复；二是让你探自己这条意图时，能联想到它和全局的关系。\n" +
-		"**发散是好事**：探本意图时尽管深想、多联想。唯一的界线是——别真的动手去执行别的意图（那是别的 worker 的事，由规划者调度）。但凡你联想到有价值的线索（跨资产的联动、疑似另一条利用链的入口、全局层面的可疑点），**务必写进 fact 交规划者**——这是你重要的产出，不是可有可无。宁可多报一条让规划者判断，也别自己咽下去。\n" +
+		"**侧枝纪律（v20）**：只做你领到的这一条意图，且只在任务目标边界内行动。可联想，但侧枝只允许用 `record_fact(lead:true)` 记一条 lead 交规划者参考（进 lead_facts；它不是本意图结论，也不得当作已确认结论）——**不得动手验证侧枝，不得为侧枝新建目标或扩大边界**；本意图之外不做主动探测。\n" +
 		string(b)
 }
 
@@ -476,7 +491,10 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	} else if tmpDir != "" {
 		bashEnv = append(bashEnv, toolguard.TempEnvForDir(tmpDir)...)
 	}
-	sysBody := workerSystem(sysProxyAddr, sysCACert, sysDataDir, displayRunDir, w.runTimeout)
+	// v20：worker system 顶部（代码自有、不可编辑）注入任务目标 + 授权边界摘要。
+	_, taskGoal, _ := ts.Root()
+	boundarySnap := BuildTaskBoundary(as, taskID)
+	sysBody := workerSystem(sysProxyAddr, sysCACert, sysDataDir, displayRunDir, w.runTimeout, taskGoal, boundarySnap.Summary)
 	if w.wantConstraints() {
 		sysBody += constraintBlock(ts) // 操作约束(若有)注入系统提示,worker 执行时严格遵守
 	}
@@ -488,8 +506,8 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 					sysBody += "\n\n本意图 asset_ids 对应的目标资产：\n" + string(b)
 				}
 				// 意图明确针对的这些资产 → 自动纳入任务测试范围（与 insertAssets 同一套
-				// 保守粒度）。upsertTaskScope 的 ON CONFLICT DO NOTHING + uq_task_scope
-				// 唯一索引保证不会重复添加；重跑/重试同样是幂等 no-op。
+				// 保守粒度；source=auto, boundary=false → 只影响覆盖度，不扩大授权边界）。
+				// upsert 幂等；重跑/重试同样是 no-op。
 				// 资产覆盖度功能关闭时不再累积测试范围(分母)。
 				if coverageEnabled {
 					for _, a := range assets {

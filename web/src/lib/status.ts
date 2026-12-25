@@ -94,6 +94,7 @@ const goal: Record<string, StatusMeta> = {
   open: { label: "进行中", tone: "blue" },
   met: { label: "已达成", tone: "green" },
   abandoned: { label: "已放弃", tone: "slate" },
+  superseded: { label: "已废弃", tone: "slate" },
 };
 
 const audit: Record<string, StatusMeta> = {

@@ -74,11 +74,37 @@ type TaskDTO struct {
 	WorkerActualCount  int                `json:"worker_actual_count"` // live pool loops, including draining workers
 	WorkerTargetCount  int                `json:"worker_target_count"` // desired worker slots
 
-	NoResultSeconds     int    `json:"no_result_seconds"`
-	NoResultMinFindings int    `json:"no_result_min_findings"`
-	NoResultMinSeverity string `json:"no_result_min_severity"`
-	StopReason          string `json:"stop_reason"`
-	ProxyRoute *TaskProxyRouteDTO `json:"proxy_route,omitempty"`
+	NoResultSeconds     int                `json:"no_result_seconds"`
+	NoResultMinFindings int                `json:"no_result_min_findings"`
+	NoResultMinSeverity string             `json:"no_result_min_severity"`
+	StopReason          string             `json:"stop_reason"`
+	ProxyRoute          *TaskProxyRouteDTO `json:"proxy_route,omitempty"`
+
+	// v20 目标偏移治理可观测（additive）。前端可只读这些字段渲染边界徽标/预算条。
+	IntentBudget       *IntentBudgetDTO `json:"intent_budget,omitempty"`
+	IntentsTotal       int              `json:"intents_total"`
+	IntentsWithoutGoal int              `json:"intents_without_goal"`
+	BoundaryDenials    int              `json:"boundary_denials"`
+	LeadFacts          int              `json:"lead_facts"`
+	BudgetRemaining    int              `json:"budget_remaining"`
+	BoundaryStatus     string           `json:"boundary_status,omitempty"`
+	BoundarySummary    string           `json:"boundary_summary,omitempty"`
+	BoundaryEntries    []string         `json:"boundary_entries,omitempty"`
+}
+
+// IntentBudgetDTO mirrors agent.IntentBudgetSnapshot on the wire.
+type IntentBudgetDTO struct {
+	Total     int                   `json:"total"`
+	Used      int                   `json:"used"`
+	Remaining int                   `json:"remaining"`
+	PerGoal   []GoalIntentBudgetDTO `json:"per_goal"`
+}
+
+// GoalIntentBudgetDTO is one goal's budget slice.
+type GoalIntentBudgetDTO struct {
+	GoalID    int64 `json:"goal_id"`
+	Used      int   `json:"used"`
+	Remaining int   `json:"remaining"`
 }
 
 type ProxyReconnectDTO struct {
@@ -274,28 +300,48 @@ func taskNodeDTO(n *db.Node) TaskNodeDTO {
 
 // GoalDTO is a goal node with its payload unpacked into text/vulnclass — the shape
 // the 总览「目标管理」UI works with (vs TaskNodeDTO which carries raw payload JSON).
+// v20 additive: acceptance/source/fallback/superseded_reason + per-goal intent counts.
+type GoalIntentCountsDTO struct {
+	Open    int `json:"open"`
+	Running int `json:"running"`
+	Done    int `json:"done"`
+}
+
 type GoalDTO struct {
-	ID        string `json:"id"`
-	Text      string `json:"text"`
-	VulnClass string `json:"vulnclass,omitempty"`
-	State     string `json:"state"`
-	Origin    string `json:"origin,omitempty"`
-	TS        string `json:"ts"`
+	ID               string               `json:"id"`
+	Text             string               `json:"text"`
+	VulnClass        string               `json:"vulnclass,omitempty"`
+	Acceptance       string               `json:"acceptance,omitempty"`
+	Source           string               `json:"source,omitempty"`
+	Fallback         bool                 `json:"fallback,omitempty"`
+	SupersededReason string               `json:"superseded_reason,omitempty"`
+	State            string               `json:"state"`
+	Origin           string               `json:"origin,omitempty"`
+	TS               string               `json:"ts"`
+	Intents          *GoalIntentCountsDTO `json:"intents,omitempty"`
 }
 
 func goalDTO(n *db.Node) GoalDTO {
 	var p struct {
-		Text      string `json:"text"`
-		VulnClass string `json:"vulnclass"`
+		Text             string `json:"text"`
+		VulnClass        string `json:"vulnclass"`
+		Acceptance       string `json:"acceptance"`
+		Source           string `json:"source"`
+		Fallback         bool   `json:"fallback"`
+		SupersededReason string `json:"superseded_reason"`
 	}
 	_ = json.Unmarshal(n.Payload, &p)
 	return GoalDTO{
-		ID:        i64s(n.ID),
-		Text:      p.Text,
-		VulnClass: p.VulnClass,
-		State:     n.State,
-		Origin:    n.Origin,
-		TS:        rfc3339(n.CreatedAt),
+		ID:               i64s(n.ID),
+		Text:             p.Text,
+		VulnClass:        p.VulnClass,
+		Acceptance:       p.Acceptance,
+		Source:           p.Source,
+		Fallback:         p.Fallback,
+		SupersededReason: p.SupersededReason,
+		State:            n.State,
+		Origin:           n.Origin,
+		TS:               rfc3339(n.CreatedAt),
 	}
 }
 

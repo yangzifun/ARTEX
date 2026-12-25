@@ -319,6 +319,7 @@ const statuses: Record<string, readonly (readonly [string, string, string])[]> =
     ["open", "进行中", "In progress"],
     ["met", "已达成", "Met"],
     ["abandoned", "已放弃", "Abandoned"],
+    ["superseded", "已废弃", "Superseded"],
   ],
   audit: [
     ["allow", "放行", "Allowed"],

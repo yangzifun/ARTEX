@@ -368,13 +368,39 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 	out := map[string]any{}
 	// goals summary folded in so the planner needn't call list_goals each round.
 	goals, _ := t.ts.ListByKind(db.KindGoal, 100)
+	intentCounts, _ := t.ts.IntentCountsByGoal()
 	gsum := make([]map[string]any, 0, len(goals))
 	for _, g := range goals {
 		var p map[string]any
 		_ = json.Unmarshal(g.Payload, &p)
-		gsum = append(gsum, map[string]any{"id": g.ID, "state": g.State, "text": p["text"]})
+		item := map[string]any{"id": g.ID, "state": g.State, "text": p["text"]}
+		for k, v := range goalPayloadExtras(p) { // v20: acceptance/source/fallback
+			item[k] = v
+		}
+		c := intentCounts[g.ID]
+		item["intents"] = map[string]any{"open": c.Open, "running": c.Running, "done": c.Done}
+		gsum = append(gsum, item)
 	}
 	out["goals"] = gsum
+	// v20 意图预算：total/used/remaining + per-goal；used 不含软删除意图。0=该上限关闭。
+	out["intent_budget"] = BuildIntentBudget(goals, intentCounts, intentBudgetTotal(), intentBudgetPerGoal())
+	// v20 目标边界视图：enforced（硬闸生效）/unset（未设定，仅告警）/off（开关关闭）。
+	{
+		b := BuildTaskBoundary(t.as, t.taskID)
+		bm := map[string]any{"status": b.Status, "summary": b.Summary, "entries": b.Entries}
+		if len(b.Notes) > 0 {
+			bm["notes"] = b.Notes
+		}
+		out["boundary"] = bm
+	}
+	if TaskBoundaryDenials != nil {
+		out["boundary_denials"] = TaskBoundaryDenials(t.taskID)
+	} else {
+		out["boundary_denials"] = 0
+	}
+	if n, err := t.ts.CountIntentsWithoutGoal(); err == nil {
+		out["intents_without_goal"] = n
+	}
 	// hints: 人类/主 agent 通过 add_hint 挂上图的战略提示；folded in so the
 	// planner reads them every round when generating intents (否则只写不读).
 	hints, _ := t.ts.ListByKind(db.KindHint, 50)
@@ -480,9 +506,29 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 	// recent_facts：非折叠事实里最新的一窗（≤N，factNodes 按 id 降序即最新在前）。已折进
 	// digest 且仍冷的（hidden）走 cold_digests，不在此重复。每条 {id, summary, from_intent?,
 	// confidence?}；evidence 等详情用 node_detail(id)。更早的用 list_facts 翻。
+	// v20：lead=true 的侧枝线索单独进 lead_facts（≤10），不混入普通 recent_facts。
+	const leadFactsCap = 10
+	leadFacts := make([]map[string]any, 0, leadFactsCap)
+	nonLeadFacts := make([]*db.Node, 0, len(factNodes))
+	for _, n := range factNodes {
+		var fp map[string]any
+		_ = json.Unmarshal(n.Payload, &fp)
+		if isLead, _ := fp["lead"].(bool); isLead {
+			if len(leadFacts) < leadFactsCap {
+				m := compactNode(n)
+				if from := factFrom[n.ID]; from > 0 {
+					m["from_intent"] = from
+				}
+				leadFacts = append(leadFacts, m)
+			}
+			continue
+		}
+		nonLeadFacts = append(nonLeadFacts, n)
+	}
+	out["lead_facts"] = leadFacts
 	const recentFactsCap = 20
 	recentFacts := make([]map[string]any, 0, recentFactsCap)
-	for _, n := range factNodes {
+	for _, n := range nonLeadFacts {
 		if len(recentFacts) >= recentFactsCap {
 			break
 		}
@@ -542,7 +588,7 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 					m["denominator"] = cov.Denominator
 					m["tested"] = cov.Tested
 					m["by_type"] = cov.ByType
-					m["note"] = "coverage资产测试覆盖度（包括接口等各种相关资产），粗略估计、仅供参考：包含当前任务与直接关联任务的 scope、事实锚点；关联 scope 只读。容器型资产/大量枚举会让它偏低，勿据此认为已测完；可用 add_task_scope 增补本任务范围、list_untested_assets 看未测资产【通常不调用list_untested_assets，按照任务推进即可】；"
+					m["note"] = "coverage资产测试覆盖度（包括接口等各种相关资产），粗略估计、仅供参考：包含当前任务与直接关联任务的 scope、事实锚点；关联 scope 只读。容器型资产/大量枚举会让它偏低，勿据此认为已测完；任务边界/范围由操作员、关联企业或 goals 拆解器定义（v20 起 planner 不能自行扩大边界），可用 list_untested_assets 看未测资产【通常不调用list_untested_assets，按照任务推进即可】；"
 					if cov.Denominator == 0 {
 						m["pct"] = nil
 						m["status"] = "范围未锚定"
@@ -1033,6 +1079,7 @@ func (t *ToolSet) nodeDetail() actool.CoreTool {
 // intentItem 是 add_intent 批量/单条的一条探索方向。
 type intentItem struct {
 	Summary   string            `json:"summary"`
+	GoalID    json.RawMessage   `json:"goal_id"`
 	AssetIDs  []json.RawMessage `json:"asset_ids"`
 	ParentIDs []json.RawMessage `json:"parent_ids"`
 	Priority  int               `json:"priority"`
@@ -1045,6 +1092,30 @@ type intentItem struct {
 func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	if strings.TrimSpace(it.Summary) == "" {
 		return 0, fmt.Errorf("summary 不能为空")
+	}
+	// v20 目标锚定：有 goal 的任务，每条意图必须挂到本任务一个 open/met 目标；
+	// goalless（人工直投）任务可省略 goal_id。
+	goals, _ := t.ts.ListByKind(db.KindGoal, 1000)
+	gid := pid(it.GoalID)
+	if len(goals) > 0 {
+		if gid <= 0 {
+			return 0, fmt.Errorf("本任务有目标节点：add_intent 必须填写 goal_id（本条意图服务于哪个目标）。可用目标：%s。请把意图挂到 open/met 目标上。", intentGoalBrief(goals))
+		}
+		var target *db.Node
+		for _, g := range goals {
+			if g.ID == gid {
+				target = g
+				break
+			}
+		}
+		if target == nil {
+			return 0, fmt.Errorf("goal_id #%d 不是本任务的目标节点；可用目标：%s", gid, intentGoalBrief(goals))
+		}
+		if target.State != "open" && target.State != "met" {
+			return 0, fmt.Errorf("goal_id #%d 的状态为 %s，意图只能挂到本任务 open/met 目标上（superseded/abandoned 目标不再接收新意图）", gid, target.State)
+		}
+	} else if gid > 0 {
+		return 0, fmt.Errorf("本任务没有目标节点（goalless），不能填写 goal_id #%d；请省略 goal_id", gid)
 	}
 	// 先校验锚点（建节点前，避免坏锚点留下孤儿意图）。
 	parents := pidList(it.ParentIDs)
@@ -1095,7 +1166,17 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 			return 0, fmt.Errorf("%s", b.String())
 		}
 	}
+	// v20 结构化去重（同 goal + 同/子集锚点 + open/running/recent done）与意图预算。
+	if err := t.rejectDuplicateIntent(gid, anchors, parents); err != nil {
+		return 0, err
+	}
+	if err := t.checkIntentBudget(gid); err != nil {
+		return 0, err
+	}
 	payload := map[string]any{"summary": it.Summary}
+	if gid > 0 {
+		payload["goal_id"] = gid // 同时写入 exploration_nodes.goal_id（AddIntent 提取）
+	}
 	if len(anchors) > 0 {
 		payload["asset_ids"] = anchors
 	}
@@ -1121,10 +1202,13 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 
 func (t *ToolSet) addIntent() actool.CoreTool {
 	return t.writeExpTool("add_intent", "生成【探索方向】写入 frontier，并连入探索链路。意图是开放的探索方向，不是固定类型——用 summary 一句话自由描述要探索/验证/利用什么。\n"+
+		"★v20 目标锚定：本任务有 goal 节点时【必须】填 goal_id（须为本任务 open/met 目标）；无 goal 的 goalless 任务可省略。每条意图还受意图预算约束（total/per-goal，见 graph_overview 的 intent_budget）；预算用尽会被拒绝，此时请汇总现状而不是继续派发。\n"+
+		"★去重：同 goal + 相同/子集 asset_ids 的 open/running 或最近结束意图会被拒绝（错误信息含既有意图 id）；只有带上该意图结束之后新产出的 fact/finding 作为 parent_ids 才允许重派。\n"+
 		"★优先批量：一轮筛出的多个新方向放进 intents 数组一次提交（比逐条调用省往返）。返回 ids 数组，与 intents 等长同序（失败项 id=0，详情见 errors）。单条则省略 intents 直接给顶层 summary。",
 		obj(map[string]any{
-			"intents":    map[string]any{"type": "array", "description": "【优先用这个】要新增的探索方向数组，按顺序处理。每个元素字段同下方顶层字段（summary/asset_ids/parent_ids/priority）。返回 ids 与本数组等长、同序。", "items": map[string]any{"type": "object"}},
+			"intents":    map[string]any{"type": "array", "description": "【优先用这个】要新增的探索方向数组，按顺序处理。每个元素字段同下方顶层字段（summary/goal_id/asset_ids/parent_ids/priority）。返回 ids 与本数组等长、同序。", "items": map[string]any{"type": "object"}},
 			"summary":    str("[单条] 一句话描述这个探索方向：做什么+为什么。已写清方向即可，不依赖资产 id。"),
+			"goal_id":    idp("所属目标节点 id（有 goal 的任务必填，须为本任务 open/met 目标；goalless 任务可省略）"),
 			"asset_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "本方向要测试/攻击的【目标资产 id】（**尽量传**，0/1/多个；是 list_assets 返回的资产 id，不是探索节点 id）：这条探索方向针对哪些资产（站点/接口/参数/主机等）。只要方向围绕某些具体资产就务必传上——它是「这条探索打哪些目标」的结构化标记，用于覆盖去重、把意图连入资产链路。仅当纯全局侦察、确实没有具体目标资产时才留空。"},
 			"parent_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "上游锚点 id（可选，0/1/多个）：本方向由哪些【已确认的事实(fact)/发现(finding)】综合得出。**只能填已存在的 fact/finding 节点 id,不能填意图/目标/提示**——意图必须锚在已确认知识上,发现驱动而非凭空规划。多个事实共同产生一个新意图就传多个;顶层全新侦察方向请留空（会自动挂到任务起点 origin fact）。"},
 			"priority":   intp("优先级 0-10，默认5"),
@@ -1132,7 +1216,7 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
 				Intents    []intentItem `json:"intents"`
-				intentItem              // 单条模式：顶层 summary/asset_ids/parent_ids/priority
+				intentItem              // 单条模式：顶层 summary/goal_id/asset_ids/parent_ids/priority
 			}
 			_ = json.Unmarshal(in, &a)
 			batch := len(a.Intents) > 0
@@ -1186,7 +1270,8 @@ func (t *ToolSet) listGoals() actool.CoreTool {
 }
 
 func (t *ToolSet) proveGoal() actool.CoreTool {
-	return t.writeExpTool("prove_goal", "当你判断某个发现/事实证明了某个目标达成时调用：把证据节点连到目标节点，并标记目标 met。",
+	return t.writeExpTool("prove_goal", "当你判断某个发现/事实证明了某个目标达成时调用：把证据节点连到目标节点，并标记目标 met。\n"+
+		"★v20 结构校验：证据必须来自 goal_id==本目标的意图经 yields 边产出的 fact/finding；来自其它目标意图的证据会被拒绝（旧数据来源意图无 goal_id 时降级 warn 放行）。请优先使用本目标意图产出的最新证据，并在 reason 中对照 acceptance。",
 		obj(map[string]any{
 			"goal_id":     idp("目标节点 id"),
 			"evidence_id": idp("证明它的发现/事实节点 id"),
@@ -1211,37 +1296,131 @@ func (t *ToolSet) proveGoal() actool.CoreTool {
 			if err != nil || evidenceNode == nil || (evidenceNode.Kind != db.KindFact && evidenceNode.Kind != db.KindFinding) {
 				return actool.Errorf("evidence_id 必须是本任务或直接关联任务的事实/漏洞节点"), nil
 			}
-			_ = t.ts.Link(ev, db.RelProves, goal)
-			_ = t.ts.SetNodeState(goal, "met")
-			// 每标记一个目标 met，就检查本任务是否【所有目标】都已 met；若是，自动判定
-			// 任务完成（置 GoalMet），无需再依赖模型显式调 goal_met。
-			if goals, err := t.ts.ListByKind(db.KindGoal, 1000); err == nil && len(goals) > 0 {
-				allMet := true
-				for _, g := range goals {
-					if g.State != "met" {
-						allMet = false
+			// v20 结构相关性校验：沿 yields 边找证据的来源意图，要求 source intent.goal_id == goal。
+			// 旧数据（来源意图无 goal_id / 无来源意图）→ 降级 warn 放行（不阻断存量任务）。
+			legacyWarn := ""
+			sources, _ := t.ts.EvidenceSourceIntents(ev)
+			if len(sources) == 0 {
+				legacyWarn = fmt.Sprintf("警告：证据 #%d 没有来源意图记录（旧数据），无法做目标结构校验，已降级放行；建议之后用 add_intent(goal_id=%d) 重新取证", ev, goal)
+			} else {
+				matched, legacy := false, false
+				var others []string
+				for _, sid := range sources {
+					sn, e := t.ts.GetNode(sid)
+					if e != nil || sn == nil {
+						continue
+					}
+					if sn.GoalID == goal {
+						matched = true
 						break
 					}
+					if sn.GoalID <= 0 {
+						legacy = true
+					} else {
+						others = append(others, fmt.Sprintf("意图 #%d（goal #%d）", sid, sn.GoalID))
+					}
 				}
-				if allMet {
-					t.GoalMet = true
-					t.Reason = fmt.Sprintf("所有 %d 个目标均已 met（最后由 goal %d 触发）", len(goals), goal)
-					return actool.Text(fmt.Sprintf("goal %d marked met；本任务所有目标均已达成，任务自动判定完成", goal)), nil
+				if !matched {
+					if !legacy {
+						if len(others) == 0 {
+							others = append(others, "无 goal_id 的旧意图")
+						}
+						return actool.Errorf(fmt.Sprintf("证据 #%d 来自 %s，不属于 goal #%d；不能用其它目标意图产出的证据来证明本目标。请先 add_intent(goal_id=%d) 取证，或选择属于本目标的证据。", ev, strings.Join(others, "、"), goal, goal)), nil
+					}
+					legacyWarn = fmt.Sprintf("警告：证据 #%d 的来源意图无 goal_id（旧数据），已降级放行结构校验；建议用 add_intent(goal_id=%d) 重新取证", ev, goal)
 				}
 			}
-			return actool.Text(fmt.Sprintf("goal %d marked met", goal)), nil
+			_ = t.ts.Link(ev, db.RelProves, goal)
+			_ = t.ts.SetNodeState(goal, "met")
+			// 每标记一个目标 met，就检查本任务是否所有目标均已 met 或 superseded（且至少 1 个 met）；
+			// 若是，自动判定任务完成（置 GoalMet），无需再依赖模型显式调 goal_met。
+			suffix := ""
+			if legacyWarn != "" {
+				suffix = "；" + legacyWarn
+			}
+			if goals, err := t.ts.ListByKind(db.KindGoal, 1000); err == nil && len(goals) > 0 {
+				if ok, met := goalsResolvedForDone(goals); ok {
+					t.GoalMet = true
+					t.Reason = fmt.Sprintf("所有目标均已 met/superseded（%d met，最后由 goal %d 触发）", met, goal)
+					return actool.Text(fmt.Sprintf("goal %d marked met；本任务所有目标均已达成（或已人工废弃），任务自动判定完成%s", goal, suffix)), nil
+				}
+			}
+			return actool.Text(fmt.Sprintf("goal %d marked met%s", goal, suffix)), nil
 		})
 }
 
 func (t *ToolSet) goalMet() actool.CoreTool {
-	return writeTool("goal_met", "【立即结束整个任务】——仅当你确认任务的【全部目标都已真正达成、整体收官】时才调（注意是任务【整体】完成；仅仅达成了其中某一个目标/某一个漏洞【不算】——那种情况用 prove_goal 标记该目标即可）。⚠️它不是用来“结束本轮规划”的：本轮没有新意图要派、或在等 worker 产出，都【直接结束本轮即可，不要调本工具】（0 个意图是完全正常的）。正常判定优先用 prove_goal 逐个证明目标；goal_met 只是绕过逐个证明、直接从全局收官的手段。",
+	return writeTool("goal_met", "【立即结束整个任务】——仅当你确认任务的【全部目标都已真正达成、整体收官】时才调（注意是任务【整体】完成；仅仅达成了其中某一个目标/某一个漏洞【不算】——那种情况用 prove_goal 标记该目标即可）。⚠️它不是用来“结束本轮规划”的：本轮没有新意图要派、或在等 worker 产出，都【直接结束本轮即可，不要调本工具】（0 个意图是完全正常的）。正常判定优先用 prove_goal 逐个证明目标；goal_met 只是绕过逐个证明、直接从全局收官的手段。★v20：只要还有 open 目标就会被拒绝（请用 prove_goal 逐个证明；不再适用的目标须由操作员经主 agent 用 supersede_goal 废弃）。",
 		obj(map[string]any{"reason": str("达成理由（必须是目标真正达成的证据，不能是“本轮无新方向”这类结束本轮的理由）")}, "reason"),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct{ Reason string }
 			_ = json.Unmarshal(in, &a)
+			// v20：有 open 目标时拒绝直接收官，要求 prove_goal 逐个证明。
+			if t.ts != nil {
+				if goals, err := t.ts.ListByKind(db.KindGoal, 1000); err == nil {
+					var openIDs []string
+					for _, g := range goals {
+						if g.State == "open" {
+							openIDs = append(openIDs, fmt.Sprintf("#%d", g.ID))
+						}
+					}
+					if len(openIDs) > 0 {
+						return actool.Errorf(fmt.Sprintf("仍有未完成的 open 目标（%s）：请用 prove_goal 逐个证明目标达成。若某目标不再适用，须由操作员经主 agent 使用 supersede_goal 废弃（需理由）。", strings.Join(openIDs, "、"))), nil
+					}
+				}
+			}
 			t.GoalMet = true
 			t.Reason = a.Reason
 			return actool.Text("acknowledged: goal marked met"), nil
+		})
+}
+
+// supersedeGoal lets the human (through the main agent chat) retire an open goal:
+// state=superseded with a required reason. Only exposed via MainAgentTools; the
+// planner/worker never see it. When every goal ends up in {met, superseded} and
+// at least one is met, the task is auto-marked done.
+func (t *ToolSet) supersedeGoal() actool.CoreTool {
+	return t.writeExpTool("supersede_goal", "人工治理：废弃一个不再适用的【open 目标】（state=superseded；reason 必填，记入目标 payload 与活动审计）。仅当操作员明确要求放弃/替换该目标时调用；能用证据证明达成请用 prove_goal。废弃后该目标不再计入未完成；当所有目标均为 met 或 superseded 且至少一个 met 时，任务自动判定完成。",
+		obj(map[string]any{
+			"goal_id": idp("要废弃的目标节点 id（须为本任务 open 目标）"),
+			"reason":  str("废弃理由（必填，可审计）：为什么该目标不再适用、被什么替代"),
+		}, "goal_id", "reason"),
+		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+			var a struct {
+				GoalID json.RawMessage `json:"goal_id"`
+				Reason string          `json:"reason"`
+			}
+			_ = json.Unmarshal(in, &a)
+			gid := pid(a.GoalID)
+			if gid <= 0 {
+				return actool.Errorf("goal_id 必填"), nil
+			}
+			reason := strings.TrimSpace(a.Reason)
+			if reason == "" {
+				return actool.Errorf("废弃目标必须填写 reason（废弃理由）"), nil
+			}
+			goalNode, err := t.ts.GetNode(gid)
+			if err != nil || goalNode == nil || goalNode.Kind != db.KindGoal {
+				return actool.Errorf("goal_id 必须是本任务的目标节点（关联任务目标只读）"), nil
+			}
+			if err := t.ts.SupersedeGoal(gid, reason); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			_, _ = t.ts.AppendActivity(db.Activity{
+				Worker: "mainagent", Kind: "text",
+				Summary: fmt.Sprintf("目标 #%d 已废弃（superseded）：%s", gid, reason),
+			})
+			// 所有目标均 met/superseded 且至少 1 met → 自动完成（Planner 下一轮也会兜底重判）。
+			if goals, err := t.ts.ListByKind(db.KindGoal, 1000); err == nil {
+				if ok, met := goalsResolvedForDone(goals); ok && met > 0 {
+					t.GoalMet = true
+					t.Reason = fmt.Sprintf("所有目标均已 met/superseded（%d met，最后废弃 goal %d）", met, gid)
+				}
+			}
+			if t.notify != nil {
+				t.notify() // 唤醒 planner 重判（Plan 末尾有 auto-done 兜底）
+			}
+			return actool.Text(fmt.Sprintf("goal %d marked superseded", gid)), nil
 		})
 }
 
@@ -1340,6 +1519,7 @@ type factItem struct {
 	Detail       string                 `json:"detail"`
 	Evidence     string                 `json:"evidence"`   // 一行关键证据（命令+关键输出行），支撑结论、便于事后核对
 	Confidence   string                 `json:"confidence"` // observed（直接看到）| inferred（据现象推断）
+	Lead         bool                   `json:"lead"`       // v20: 侧枝线索（只交 planner 参考，不计入普通 recent_facts）
 	IntentID     json.RawMessage        `json:"intent_id"`
 	AssetIDs     []json.RawMessage      `json:"asset_ids"`
 }
@@ -1359,6 +1539,9 @@ func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error)
 	}
 	if c := strings.TrimSpace(it.Confidence); c != "" {
 		payload["confidence"] = c
+	}
+	if it.Lead {
+		payload["lead"] = true // v20: 侧枝线索单列 lead_facts，planner 只当线索、不得当结论
 	}
 	intent := pid(it.IntentID)
 	if intent <= 0 {
@@ -1386,6 +1569,7 @@ func (t *ToolSet) recordFact() actool.CoreTool {
 	return t.writeExpTool("record_fact", "把探索【事实/结论】写入探索图，连到产生它的意图（intent_id）。用于记录探索结果——包括指纹/枚举等【正向结论】，和'端口关闭'/'参数不可注入'/'未发现登录入口'等【否定结论】。\n"+
 		"⚠️一次探索的多个观察要【汇总成一条事实】，不要拆成多条，可以合并成一条事实的就尽量用一条事实表示：summary=对本次结论的总结性一句话，detail=相关细节（可含多个具体项）。例：指纹意图→一条事实 {summary:'识别了 X 站点的技术栈与响应特征', detail:'nginx 1.25 / Vue3 / 200 / title=.. / body_len=..'}，而不是状态码、指纹、标题各记一条。一条意图通常只产出一条事实，拆太碎会让图谱无限膨胀。\n"+
 		"★facts 数组用于一次写多条【彼此不同】的结论（每条可省略 intent_id，默认用顶层 intent_id）。返回 ids 数组，与 facts 等长同序。\n"+
+		"★v20 侧枝纪律：只做领到的这一条意图（边界内）。可联想，但侧枝【只允许用 lead:true 记一条事实】交规划者参考（进 lead_facts，不算普通事实、不得当作已确认结论）；【不得】动手验证侧枝、不得为侧枝新建目标或扩大授权边界。\n"+
 		"⚠️只写你在工具输出里【真实看到】的结论，不要脑补。evidence 与 confidence 用来防止不准确的结论污染图谱：\n"+
 		"  · evidence=支撑本结论的【一行】关键证据（命令+最能证明的那一两行输出），**务必简洁**——细节已在 detail，这里不要再粘大段输出。\n"+
 		"  · confidence=observed（输出里直接看到）| inferred（据现象推断）。\n"+
@@ -1397,6 +1581,7 @@ func (t *ToolSet) recordFact() actool.CoreTool {
 			"detail":     str("本事实的相关细节：把这次探索的多个观察事实都写进这里"),
 			"evidence":   str("【一行】关键证据：命令 + 最能证明结论的那一两行输出。务必简洁，不要粘大段输出（细节放 detail）。"),
 			"confidence": str("observed（输出里直接看到）| inferred（据现象推断）。否定结论务必如实标注。"),
+			"lead":       map[string]any{"type": "boolean", "description": "可选：true=侧枝线索（只记一条交 planner 参考，进 lead_facts；不影响本次意图结论；不得据此主动验证/扩大边界）"},
 			"asset_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "相关资产 id（可选，0/1/多个）：该事实涉及哪些资产"},
 		}),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
@@ -1486,8 +1671,9 @@ func (t *ToolSet) addOneHint(it hintItem) (int64, error) {
 }
 
 type goalItem struct {
-	Text      string `json:"text"`
-	VulnClass string `json:"vulnclass"`
+	Text       string `json:"text"`
+	VulnClass  string `json:"vulnclass"`
+	Acceptance string `json:"acceptance"` // v20: 可量化验收条件（拆解器必填）
 }
 
 // addOneGoal 挂一条 goal 节点(open)到探索图:连到任务根(origin fact,rel spawns)。
@@ -1510,6 +1696,11 @@ func (t *ToolSet) addOneGoal(it goalItem) (int64, error) {
 	if t.operatorDesc != "" && normalizeGoalText(text) == normalizeGoalText(t.operatorDesc) {
 		return 0, fmt.Errorf("a goal cannot be the task description copied back: state the outcome and the evidence it leaves")
 	}
+	acceptance := strings.TrimSpace(it.Acceptance)
+	// v20: goals 拆解器必须为每个目标给出可量化验收条件；主 agent 经人对话补目标时可选。
+	if t.worker == "goals" && acceptance == "" {
+		return 0, fmt.Errorf("goals 拆解必须为每个目标填写 acceptance（可量化验收条件，如『覆盖度≥90%%』『拿到 3 个可复现漏洞证据』）；请补充 acceptance 后重试")
+	}
 	// The same objective comes back on a retry, and a batch can carry it twice.
 	// Reuse the node we already have: every extra copy has to be proved on its
 	// own before the task may close, so duplicates silently block completion.
@@ -1521,6 +1712,13 @@ func (t *ToolSet) addOneGoal(it goalItem) (int64, error) {
 				continue
 			}
 			if cur, ok := p["text"].(string); ok && normalizeGoalText(cur) == want {
+				// v20：旧目标没有 acceptance 而本次带了 → 补齐（不新建重复目标）。
+				if acceptance != "" {
+					if curAcc, _ := p["acceptance"].(string); strings.TrimSpace(curAcc) == "" {
+						vc, _ := p["vulnclass"].(string)
+						_ = t.ts.UpdateGoalPayloadWithAcceptance(n.ID, cur, vc, &acceptance)
+					}
+				}
 				return n.ID, nil
 			}
 		}
@@ -1528,6 +1726,15 @@ func (t *ToolSet) addOneGoal(it goalItem) (int64, error) {
 	payload := map[string]any{"text": text}
 	if vc := strings.TrimSpace(it.VulnClass); vc != "" {
 		payload["vulnclass"] = vc
+	}
+	if acceptance != "" {
+		payload["acceptance"] = acceptance
+	}
+	// v20: source = decomposer（拆解器）/ human（操作员经主 agent）；fallback 仅 server 回退时标 true。
+	if t.worker == "goals" {
+		payload["source"] = "decomposer"
+	} else {
+		payload["source"] = "human"
 	}
 	origin := t.worker
 	if origin == "" {
@@ -1549,11 +1756,14 @@ func (t *ToolSet) setGoals() actool.CoreTool {
 	return writeTool("set_goals",
 		"给【本任务】新增探索目标(goal)。目标=最终可交付/可核验的结果,不是攻击步骤或侦察动作。\n"+
 			"★优先批量:多个目标放进 goals 数组一次提交,返回 ids 与之等长同序(失败项 id=0,详情见 errors)。单条则省略 goals 直接给顶层 text。\n"+
+			"★v20 验收标准:每个目标必须填写 acceptance（可量化的验收条件，如『覆盖度≥90%』『拿到 3 个可复现漏洞证据』）；目标拆解器强制要求，主 agent 人工补目标时可选但强烈建议填写。acceptance 会随目标展示，prove_goal 的 reason 须逐条对照它。\n"+
+			"v20 目标不可静默改：已落库目标不能改文本；不再适用的目标由操作员经主 agent 用 supersede_goal 废弃（需理由）。\n"+
 			"vulnclass 可选:对应漏洞类(如 SQLi/IDOR),业务逻辑类目标留空。目标是否达成由系统判定标记 met,本工具只负责新增。",
 		obj(map[string]any{
-			"goals":     map[string]any{"type": "array", "description": "【优先用这个】要新增的目标数组,按顺序处理。每个元素:text(必填,一个独立可验证的最终目标)+ vulnclass(可选)。返回 ids 与本数组等长、同序。", "items": map[string]any{"type": "object"}},
-			"text":      str("[单条] 一个独立可验证的最终目标"),
-			"vulnclass": str("[单条] 对应漏洞类(若明确),如 SQLi/IDOR;业务逻辑目标可留空"),
+			"goals":      map[string]any{"type": "array", "description": "【优先用这个】要新增的目标数组,按顺序处理。每个元素:text(必填,一个独立可验证的最终目标)+ acceptance(可量化验收条件；拆解器必填)+ vulnclass(可选)。返回 ids 与本数组等长、同序。", "items": map[string]any{"type": "object"}},
+			"text":       str("[单条] 一个独立可验证的最终目标"),
+			"vulnclass":  str("[单条] 对应漏洞类(若明确),如 SQLi/IDOR;业务逻辑目标可留空"),
+			"acceptance": str("[单条] 可量化验收条件：达成时必须具备的可检验结果（如『覆盖度≥90%』『拿到 3 个可复现漏洞证据』）；拆解器必填"),
 		}),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			if t.ts == nil {
@@ -1561,7 +1771,7 @@ func (t *ToolSet) setGoals() actool.CoreTool {
 			}
 			var a struct {
 				Goals    []goalItem `json:"goals"`
-				goalItem            // 单条模式:顶层 text/vulnclass
+				goalItem            // 单条模式:顶层 text/vulnclass/acceptance
 			}
 			_ = json.Unmarshal(in, &a)
 			batch := len(a.Goals) > 0
@@ -2118,10 +2328,10 @@ func (t *ToolSet) PlannerTools() []actool.CoreTool {
 		// list_assets：规划时按 DSL 检索全资产库（配合 list_untested_assets 的"范围内未测"视角，
 		// 补上"按域名/指纹/端口/状态码等条件在整库里查"的能力）。
 		t.listAssets(),
-		// add_company_scope：规划时可把域名/IP/CIDR/ICP/关键词纳入某公司的资产范围（自动认领命中资产）。
-		t.addCompanyScope(),
-		// add_task_scope：主动把整根域/整公司/某子域/IP 纳入本任务测试范围(覆盖度分母)。
-		t.addTaskScope(),
+		// v20：规划者不再拥有 add_company_scope / add_task_scope —— 边界只能由
+		// goals 拆解器（source=goals）、操作员（manual）或主 agent 经人对话（human）
+		// 写入；planner/worker 不得自行扩大授权边界。worker 自动发现的资产只进
+		// 覆盖度（boundary=false）。
 		// list_untested_assets：按需查本任务范围内未测资产(类型+分页)，自行决定补测。
 		t.listUntestedAssets(),
 	}

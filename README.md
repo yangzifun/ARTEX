@@ -4,7 +4,7 @@
 
 AI 自主渗透测试系统（Go 单体后端 + 内嵌 Next.js 控制台）· 峰巢（VulnHub/FengChao）服务密钥客户端
 
-**版本 v0.3.43-vulnhub.19** · Go 1.26.10（钉版）· AGPL-3.0 · 上游基线 RuoJi6/ARTEX v0.3.43（`04ecb98f`）
+**版本 v0.3.43-vulnhub.20** · Go 1.26.10（钉版）· AGPL-3.0 · 上游基线 RuoJi6/ARTEX v0.3.43（`04ecb98f`）
 
 [简体中文](README.md) | [English（上游 era 镜像，已过期，以中文为准）](README_EN.md)
 
@@ -18,7 +18,7 @@ AI 自主渗透测试系统（Go 单体后端 + 内嵌 Next.js 控制台）· �
 > 2. **上游声明冲突从严**：上游 README 的「仅限个人学习/本地验证」比本项目「仅限授权测试」更严格，二者冲突以**更严格者**为准。
 > 3. **AGPL-3.0 §13**：修改版通过网络提供服务须向使用者显著提供对应源码。当前 UI 无内建源码链接，**部署侧必须在用户入口补齐**（模板见 [docs/VULNHUB-COMPLIANCE.md](docs/VULNHUB-COMPLIANCE.md) 与 [NOTICE-VULNHUB.md](NOTICE-VULNHUB.md)）。
 > 4. **上游同步已终止（2026-12-26 决策）**：本仓不再从上游 ARTEX 拉取/同步（upstream remote 已移除、无自动同步任务）。上游 v0.3.43 基线存档仅供合规溯源/对拍；上游修复如需引入须**显式决策**后人工 cherry-pick。归属与修改声明见 NOTICE-VULNHUB.md。
-> 5. **分支收敛（2026-12-26）**：唯一根分支 **`main`** = 二开 v0.3.43-vulnhub.19 版本；原 `fengchao/main`、`fix/*` 及其 worktree 已删除。后续开发直接提交 `main`。
+> 5. **分支收敛（2026-12-26）**：唯一根分支 **`main`** = 二开 v0.3.43-vulnhub.20 版本；原 `fengchao/main`、`fix/*` 及其 worktree 已删除。后续开发直接提交 `main`。
 > 6. **商标**：ARTEX 名称与标志归属上游；本修改版标识与归属见 NOTICE-VULNHUB.md。
 
 ## 1. 定位与边界
@@ -72,6 +72,7 @@ ARTEX 是**事件驱动的自主渗透引擎**：双图（全局资产图 + 每�
 - **scope 守卫**：`scopeGuard` nil=projectIds 非空时启用；越界工具调用本地 `ARTEX_PROJECT_DENIED` 前置拦截；scope 加载每页间隔 250ms（`ARTEX_VULNHUB_SCOPE_REQUEST_INTERVAL_MS`，0 关）防 WAF 速率挑战；刷新 3600s（可配）。
 - **任务↔项目绑定**：每任务绑定一个项目（多任务可共用）；未绑定不可提交（`TASK_PROJECT_NOT_SET`/`TASK_PROJECT_MISMATCH`）；每项目独立 auto_submit/bulk_async/timeout 规则（同步规则连线页）。
 - **运维探活（v19）**：`GET /api/health` **无鉴权**返回 `{ok, version, vulnhub_heartbeat{running,…}}`（不含密钥/项目明细）；`/api/version` 保持鉴权。
+- **目标偏移治理（v20）**：任务级**目标边界硬闸**（`task_scope.boundary=true`）独立于 `scopeGuard`：工具层 `ARTEX_TASK_BOUNDARY_DENIED` + 录制代理 egress 双拦截；planner 不再拥有 `add_task_scope`/`add_company_scope`；`add_intent` 必填 `goal_id` + 24/8 意图预算 + 结构化去重；worker 只做本意图、侧枝仅 `record_fact(lead:true)`；`prove_goal` 结构校验（证据须来自该 goal 名下意图，旧数据 warn 放行）；`supersede_goal` 人工废弃目标、`acceptance` 验收标准。详见 [docs/GOAL-ALIGNMENT.md](docs/GOAL-ALIGNMENT.md)。
 
 ## 4. 快速开始
 
@@ -105,7 +106,7 @@ docker compose up -d
 ```powershell
 # Windows（Linux 用 scripts/build-vulnhub.sh）；钉版校验 mismatch≠0 即失败
 $env:GOTOOLCHAIN='go1.26.10'
-.\scripts\build-vulnhub.ps1 --version 0.3.43-vulnhub.19
+.\scripts\build-vulnhub.ps1 --version 0.3.43-vulnhub.20
 # 产物 dist/vulnhub/：linux/amd64 + windows/amd64 zip + SHA256SUMS + BUILD-INFO
 # 内嵌前端、自更新禁用（ARTEX_SELFUPDATE_DISABLED=1；/api/update/* 写 403）
 ```
@@ -151,8 +152,9 @@ selfupdate/ server/ sidequestion/ skills/ traffic/ web/
 | [docs/VULNHUB-DEPLOYMENT.md](docs/VULNHUB-DEPLOYMENT.md) | 部署/升级/回滚/验收/SELinux |
 | [docs/VULNHUB-COMPLIANCE.md](docs/VULNHUB-COMPLIANCE.md) | AGPL §13 源码提供/归属/商标 |
 | [docs/VULNHUB-REPORT-MAPPING.md](docs/VULNHUB-REPORT-MAPPING.md) | 报告字段与复测口径对齐 |
+| [docs/GOAL-ALIGNMENT.md](docs/GOAL-ALIGNMENT.md) | v20 目标偏移治理：任务级边界硬闸/意图预算/验收治理/可观测 |
 | [NOTICE-VULNHUB.md](NOTICE-VULNHUB.md) | 上游归属/修改声明/使用限制 |
-| [CHANGELOG.md](CHANGELOG.md) | 版本历史（v19：代理显式化/挑战分类/心跳可观测/门禁与 bulk 对齐/休眠路由清理） |
+| [CHANGELOG.md](CHANGELOG.md) | 版本历史（v20：目标偏移治理；v19：代理显式化/挑战分类/心跳可观测/门禁与 bulk 对齐/休眠路由清理） |
 
 ## 10. 生态拓扑与系统架构
 

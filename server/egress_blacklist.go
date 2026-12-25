@@ -361,6 +361,14 @@ func (s *Server) checkTaskEgressBlacklist(taskIDStr, rawHost, scheme string) (st
 	if err != nil || taskID <= 0 {
 		return "", ""
 	}
+	// v20 任务级目标边界（录制代理第二道闸）：在 block/allow 规则之前判定，且独立于
+	// block 规则是否存在 —— 即使静态抽取没抓到目标（命令拼串等），经录制代理的出站
+	// 请求只要 host 不在本任务 boundary 内一律拦截。无边界任务/开关关闭 → 跳过（旧行为）。
+	if snap, policy, ok := s.taskBoundaryFor(taskID); ok && policy != nil && snap.Enforced() {
+		if h := strings.TrimSpace(rawHost); h != "" && !policy.Allows(h) {
+			return fmt.Sprintf("task #%d target boundary: host not in task boundary", taskID), h
+		}
+	}
 	var entry cachedTaskEgressRules
 	if v, ok := taskEgressRulesCache.Load(taskID); ok {
 		if c, ok2 := v.(cachedTaskEgressRules); ok2 && time.Since(c.fetchedAt) < taskEgressCacheTTL {

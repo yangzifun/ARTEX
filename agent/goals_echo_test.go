@@ -56,7 +56,8 @@ func TestSetGoalsRejectsTheOperatorObjectiveVerbatim(t *testing.T) {
 	}
 
 	// A rewritten, checkable outcome is accepted.
-	out = call(`{"text":"document which admin endpoints answer without a session, with request and response evidence"}`)
+	// v20: the decomposer must also supply a quantifiable acceptance condition.
+	out = call(`{"text":"document which admin endpoints answer without a session, with request and response evidence","acceptance":"at least 3 admin endpoints documented with request and response evidence"}`)
 	if strings.Contains(out, "copied back") {
 		t.Fatalf("a real goal was rejected: %s", out)
 	}

@@ -55,8 +55,8 @@ func TestRenderSystemOverrideAndFallback(t *testing.T) {
 	PromptOverride = func(k string) (string, bool) {
 		return "{{if .ProxyAddr}}走代理 {{.ProxyAddr}}{{else}}手动{{end}}", true
 	}
-	recording := workerSystem("127.0.0.1:8080", "/ca.pem", "/data", "/data", 0)
-	if !strings.HasPrefix(recording, "走代理 127.0.0.1:8080") {
+	recording := workerSystem("127.0.0.1:8080", "/ca.pem", "/data", "/data", 0, "goal", "a.example.com")
+	if !strings.Contains(recording, "走代理 127.0.0.1:8080") {
 		t.Fatalf("worker proxy branch body: %q", recording)
 	}
 	if !strings.Contains(recording, "traffic_search") {
@@ -70,15 +70,15 @@ func TestRenderSystemOverrideAndFallback(t *testing.T) {
 	}
 	// Egress proxy set but capture OFF (no CA): the ProxyAddr template branch still
 	// renders, but the trafficTool block must NOT — those tools are not registered.
-	egressOnly := workerSystem("127.0.0.1:8080", "", "/data", "/data", 0)
-	if !strings.HasPrefix(egressOnly, "走代理 127.0.0.1:8080") {
+	egressOnly := workerSystem("127.0.0.1:8080", "", "/data", "/data", 0, "goal", "a.example.com")
+	if !strings.Contains(egressOnly, "走代理 127.0.0.1:8080") {
 		t.Fatalf("worker egress-only branch body: %q", egressOnly)
 	}
 	if strings.Contains(egressOnly, "traffic_search") {
 		t.Fatalf("worker without recording must NOT inject trafficTool: %q", egressOnly)
 	}
-	noProxy := workerSystem("", "", "/data", "/data", 0)
-	if !strings.HasPrefix(noProxy, "手动") {
+	noProxy := workerSystem("", "", "/data", "/data", 0, "goal", "a.example.com")
+	if !strings.Contains(noProxy, "手动") {
 		t.Fatalf("worker no-proxy branch body: %q", noProxy)
 	}
 	if strings.Contains(noProxy, "traffic_search") {
@@ -99,7 +99,7 @@ func TestProhibitedTargetsBlockAlwaysInjected(t *testing.T) {
 		got  string
 	}{
 		{"planner", plannerSystem("goal", "/data", "/work")},
-		{"worker", workerSystem("", "", "/data", "/work", 0)},
+		{"worker", workerSystem("", "", "/data", "/work", 0, "goal", "a.example.com")},
 		{"mainagent", mainAgentSystem("goal", "/data", "/work")},
 		{"goals", goalsSystemPrompt("/data", true)},
 		{"chat_pentest", chatSystem("pentest", "/data", "/work")},
@@ -117,7 +117,7 @@ func TestProhibitedTargetsBlockAlwaysInjected(t *testing.T) {
 	}
 
 	OpsecEnabled = func() bool { return true }
-	withOpsec := workerSystem("", "", "/data", "/work", 0)
+	withOpsec := workerSystem("", "", "/data", "/work", 0, "goal", "a.example.com")
 	if !strings.Contains(withOpsec, "禁止目标红线") || !strings.Contains(withOpsec, "OPSEC 准则") {
 		t.Fatalf("worker prompt with opsec enabled must carry both compliance and opsec blocks")
 	}

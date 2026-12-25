@@ -82,5 +82,6 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 	}
 	dto := taskDTO(task, s.resolvedTaskStatus(task))
 	dto.WorkerActualCount, dto.WorkerTargetCount = s.engine.WorkerCounts(task)
+	s.applyTaskGovernanceDTO(&dto, task)
 	writeJSON(w, http.StatusOK, dto)
 }

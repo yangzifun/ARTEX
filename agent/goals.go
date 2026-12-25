@@ -43,7 +43,7 @@ const goalsDefaultTmpl = `你是渗透测试目标分解器。你的职责是从
 - 能对应明确漏洞类的标注 vulnclass；信息收集/业务逻辑类目标留空
 - 严禁臆造用户未提及的目标
 
-调用 set_goals 提交结果。`
+调用 set_goals 提交结果。**每个 goal 都必须填写 acceptance（可量化的验收条件）**——例如「覆盖度≥90%」「拿到 3 个可复现漏洞证据」「已取得管理员权限并可复现登录」；没有可检验 acceptance 的目标不落库。`
 
 // goalsScopeTail is the code-owned tail appended after the editable goals body
 // WHEN an asset store + task context are available. It teaches the decomposer to
@@ -86,12 +86,19 @@ HARD RULES (code-owned, they override anything above).
 11. Never echo the operator objective, or the task description, verbatim as a
    goal. Rewrite it as a verifiable result. The set_goals tool enforces this and
    will reject an exact copy.
+12. v20: EVERY goal MUST carry acceptance — a quantifiable, checkable acceptance
+   condition (e.g. "coverage >= 90%", "3 reproducible vulnerability proofs", "admin
+   login reproduced"). A goal without acceptance is rejected by set_goals for the
+   decomposer. Later prove_goal reasons must check the acceptance item by item.
 `
 
 // GoalSpec is one decomposed objective.
 type GoalSpec struct {
-	Text      string `json:"text"`
-	VulnClass string `json:"vulnclass,omitempty"`
+	Text       string `json:"text"`
+	VulnClass  string `json:"vulnclass,omitempty"`
+	Acceptance string `json:"acceptance,omitempty"`
+	Source     string `json:"source,omitempty"`
+	Fallback   bool   `json:"fallback,omitempty"`
 }
 
 // goalsSystemPrompt assembles the decomposer system prompt: the editable body, the
@@ -203,12 +210,15 @@ func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir,
 	var out []GoalSpec
 	for _, n := range nodes {
 		var p struct {
-			Text      string `json:"text"`
-			VulnClass string `json:"vulnclass"`
+			Text       string `json:"text"`
+			VulnClass  string `json:"vulnclass"`
+			Acceptance string `json:"acceptance"`
+			Source     string `json:"source"`
+			Fallback   bool   `json:"fallback"`
 		}
 		_ = json.Unmarshal(n.Payload, &p)
 		if strings.TrimSpace(p.Text) != "" {
-			out = append(out, GoalSpec{Text: p.Text, VulnClass: p.VulnClass})
+			out = append(out, GoalSpec{Text: p.Text, VulnClass: p.VulnClass, Acceptance: p.Acceptance, Source: p.Source, Fallback: p.Fallback})
 		}
 	}
 	return out

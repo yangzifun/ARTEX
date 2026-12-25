@@ -273,6 +273,7 @@ func TestSetTaskGoalsAndAddTaskIntentReviveDoneAndPausedTasks(t *testing.T) {
 	inIntent, _ := json.Marshal(map[string]any{
 		"task_id":  intentTask.ID,
 		"summary":  "probe /internal/metrics directly",
+		"goal_id":  gID2,
 		"priority": 9,
 	})
 	res, err = s.toolAddTaskIntent().Call(context.Background(), inIntent, nil)
