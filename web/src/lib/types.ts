@@ -2237,6 +2237,8 @@ export interface VulnhubSettings {
   configured: boolean;
   config_path: string;
   base_url: string;
+  /** Masked outbound proxy display string (credentials stripped); "" = direct connection. */
+  proxy: string;
   api_key_set: boolean;
   /** Display-safe hint (usually the last characters of the key). */
   api_key_hint: string;
@@ -2260,6 +2262,8 @@ export interface VulnhubSettings {
  */
 export interface VulnhubSettingsUpdate {
   base_url?: string;
+  /** Outbound proxy URL; empty string clears the proxy (direct connection). Omit to keep the saved value. */
+  proxy?: string;
   /** Omit or leave blank to keep the saved key; only send a value when rotating. */
   api_key?: string;
   project_ids?: string[];
@@ -2311,6 +2315,12 @@ export interface VulnhubHeartbeat {
   client_id?: string;
   client_name?: string;
   server_time?: string;
+  /** RFC3339 next retry time while backing off; absent/zero when healthy. */
+  next_attempt_at?: string;
+  /** Current backoff before the next attempt in seconds; 0 when healthy. */
+  backoff_seconds?: number;
+  /** Failure classification: "" | "challenge" | "transport" | "auth". */
+  failure_class?: string;
 }
 
 export interface VulnhubScopeGuardStatus {
@@ -2339,6 +2349,8 @@ export interface VulnhubCounts {
 export interface VulnhubStatus {
   configured: boolean;
   base_url?: string;
+  /** Masked effective outbound proxy (credentials stripped); "" = direct connection. */
+  proxy?: string;
   api_key_hint?: string;
   project_ids?: string[] | null;
   default_project_id?: string;

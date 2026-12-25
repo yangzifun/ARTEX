@@ -52,6 +52,7 @@ type fakeVulnhubBulkAPI struct {
 	bulkInputs     []vulnhub.BulkAsyncInput
 	bulkJob        *vulnhub.Job
 	bulkErr        error
+	bulkOpts       []int // number of CallOptions per bulk push (v19 verification header)
 
 	getJobProjectIDs []string
 	getJobIDs        []string
@@ -153,12 +154,13 @@ func (f *fakeVulnhubBulkAPI) GetVulnDetail(_ context.Context, vulnID string) (*v
 	return &vulnhub.VulnDetail{Vuln: vulnhub.Vuln{ID: vulnID}, ProjectID: "p1"}, nil
 }
 
-func (f *fakeVulnhubBulkAPI) PushVulnBulkAsync(_ context.Context, projectID string, in vulnhub.BulkAsyncInput) (*vulnhub.Job, error) {
+func (f *fakeVulnhubBulkAPI) PushVulnBulkAsync(_ context.Context, projectID string, in vulnhub.BulkAsyncInput, opts ...vulnhub.CallOption) (*vulnhub.Job, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
 	f.bulkProjectIDs = append(f.bulkProjectIDs, projectID)
 	f.bulkInputs = append(f.bulkInputs, in)
+	f.bulkOpts = append(f.bulkOpts, len(opts))
 	if f.bulkErr != nil {
 		return nil, f.bulkErr
 	}
@@ -217,8 +219,8 @@ func (f *fakeVulnhubBulkNoDetailAPI) ListVulns(ctx context.Context, projectID st
 func (f *fakeVulnhubBulkNoDetailAPI) GetVuln(ctx context.Context, vulnID string) (*vulnhub.Vuln, error) {
 	return f.inner.GetVuln(ctx, vulnID)
 }
-func (f *fakeVulnhubBulkNoDetailAPI) PushVulnBulkAsync(ctx context.Context, projectID string, in vulnhub.BulkAsyncInput) (*vulnhub.Job, error) {
-	return f.inner.PushVulnBulkAsync(ctx, projectID, in)
+func (f *fakeVulnhubBulkNoDetailAPI) PushVulnBulkAsync(ctx context.Context, projectID string, in vulnhub.BulkAsyncInput, opts ...vulnhub.CallOption) (*vulnhub.Job, error) {
+	return f.inner.PushVulnBulkAsync(ctx, projectID, in, opts...)
 }
 func (f *fakeVulnhubBulkNoDetailAPI) GetJob(ctx context.Context, projectID, jobID string) (*vulnhub.Job, error) {
 	return f.inner.GetJob(ctx, projectID, jobID)

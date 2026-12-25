@@ -84,27 +84,6 @@ func TestPushVulnHeadersPayloadAndNoVerificationField(t *testing.T) {
 	}
 }
 
-func TestValidateVulnMissingAndOK(t *testing.T) {
-	var body map[string]any
-	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		if r.URL.Path != "/api/v1/projects/p1/vulns/validate" {
-			t.Errorf("path = %s", r.URL.Path)
-		}
-		_, _ = w.Write([]byte(`{"valid":false,"missing":[{"key":"pocPackets","label":"完整报文","hint":"补报文"}],"warnings":["短"]}`))
-	})
-	res, err := c.ValidateVuln(context.Background(), "p1", PushVulnInput{Title: "SQL注入漏洞"})
-	if err != nil {
-		t.Fatalf("ValidateVuln: %v", err)
-	}
-	if res.Passed() || len(res.Missing) != 1 || res.Missing[0].Key != "pocPackets" || len(res.Warnings) != 1 {
-		t.Fatalf("result = %+v", res)
-	}
-	if body["title"] != "SQL注入漏洞" {
-		t.Fatalf("request body = %v", body)
-	}
-}
-
 func TestRetry429And500ThenSuccess(t *testing.T) {
 	for _, status := range []int{http.StatusTooManyRequests, http.StatusInternalServerError} {
 		var calls atomic.Int32
@@ -404,59 +383,6 @@ func TestListRetestPendingFlowState(t *testing.T) {
 	}
 }
 
-func TestPushRetestD100AndNoBlindRetry(t *testing.T) {
-	var body map[string]any
-	var calls atomic.Int32
-	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		if r.URL.Path != "/api/v1/vulns/v1/retests" {
-			t.Errorf("path = %s", r.URL.Path)
-		}
-		_, _ = w.Write([]byte(`{"retestId":"rt1","round":2,"vulnStatus":"fixed","isFixed":true}`))
-	})
-	in := BuildRetestPayload(RetestBuildInput{
-		LocalVerdict: "fixed", Summary: "已修复", Evidence: "复测请求返回 200 且原注入回显消失",
-		EvidenceIDs: []string{"ev-fix"},
-	})
-	res, err := c.PushRetest(context.Background(), "v1", in)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.RetestID != "rt1" || res.Round != 2 || res.IsFixed == nil || !*res.IsFixed {
-		t.Fatalf("result = %+v", res)
-	}
-	if body["result"] != "fixed" || body["vulnStatus"] != "fixed" || body["isFixed"] != true {
-		t.Fatalf("body = %v", body)
-	}
-	if _, exists := body["verification"]; exists {
-		t.Fatal("retest must not send verification")
-	}
-	if _, exists := body["evidenceId"]; exists {
-		t.Fatal("should use evidences[]")
-	}
-	roles := body["evidences"].([]any)
-	if roles[0].(map[string]any)["role"] != "fix" {
-		t.Fatalf("evidence role = %v", roles)
-	}
-	if calls.Load() != 1 {
-		t.Fatalf("calls = %d", calls.Load())
-	}
-}
-
-func TestPushRetestServerErrorIsNotRetried(t *testing.T) {
-	var calls atomic.Int32
-	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		w.WriteHeader(http.StatusInternalServerError)
-		_, _ = w.Write([]byte(`{"code":"INTERNAL"}`))
-	}, func(o *Options) { o.MaxRetries = 2 })
-	_, err := c.PushRetest(context.Background(), "v1", BuildRetestPayload(RetestBuildInput{LocalVerdict: "fixed", Summary: "x", Evidence: "y", EvidenceIDs: []string{"e"}}))
-	if err == nil || calls.Load() != 1 {
-		t.Fatalf("err=%v calls=%d", err, calls.Load())
-	}
-}
-
 func TestInitialSnapshotNotFoundAndRetests(t *testing.T) {
 	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -509,28 +435,17 @@ func TestBulkAsyncAndJobs(t *testing.T) {
 	}
 }
 
-func TestTicketsListGetAndCallback(t *testing.T) {
+func TestTicketCallback(t *testing.T) {
 	var gotPath, gotMethod string
 	var cb TicketCallbackInput
 	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		gotPath, gotMethod = r.URL.Path, r.Method
 		switch r.URL.Path {
-		case "/api/v1/report-tickets":
-			_, _ = w.Write([]byte(`{"items":[{"id":"t1","status":"open","sourceType":"audit"}],"total":1}`))
-		case "/api/v1/report-tickets/t1":
-			_, _ = w.Write([]byte(`{"id":"t1","status":"open"}`))
 		case "/api/v1/report-tickets/t1/callback":
 			_ = json.NewDecoder(r.Body).Decode(&cb)
 			_, _ = w.Write([]byte(`{"ok":true,"cycle":2}`))
 		}
 	})
-	list, err := c.ListTickets(context.Background(), "p1", "")
-	if err != nil || len(list.Items) != 1 || list.Items[0].SourceType != "audit" {
-		t.Fatalf("list=%+v err=%v", list, err)
-	}
-	if _, err := c.GetTicket(context.Background(), "t1"); err != nil {
-		t.Fatal(err)
-	}
 	in := TicketCallbackInput{VerificationSummary: "补充", Fields: map[string]any{"description": "x"}, EvidenceIDs: []string{"e1"}}
 	if _, err := c.CallbackTicket(context.Background(), "t1", in); err != nil {
 		t.Fatal(err)

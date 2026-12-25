@@ -14,7 +14,6 @@ import (
 // Ticket callback limits mirror the platform's CreateTicketCallbackDto.
 const (
 	TicketCallbackSummaryMax       = 8000
-	TicketReplyMax                 = 8000
 	CallbackVerificationSummaryMin = 10
 )
 

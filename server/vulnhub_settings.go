@@ -99,6 +99,9 @@ type vulnhubSettingsView struct {
 	EnvOverrides     []string `json:"env_overrides"`
 	AuthHeaderSet    bool     `json:"auth_header_set"`
 	ConfigError      string   `json:"config_error,omitempty"`
+	// Proxy is the masked effective egress proxy (scheme://host:port, no
+	// credentials). Empty means direct connect (the default since v19).
+	Proxy string `json:"proxy"`
 }
 
 // vulnhubSettingsPutRequest mirrors the snake_case PUT body. Every field is a
@@ -119,6 +122,7 @@ type vulnhubSettingsPutRequest struct {
 	TimeoutSeconds   *int      `json:"timeout_seconds"`
 	AuthHeader       *string   `json:"auth_header"`
 	Restart          *bool     `json:"restart"`
+	Proxy            *string   `json:"proxy"`
 }
 
 type vulnhubSettingsPutResponse struct {
@@ -177,7 +181,7 @@ func vulnhubSettingsFromEffective(cfg config.Vulnhub, cfgErr error, configPath s
 		ProjectIDs:       []string{},
 		EnvOverrides:     vulnhubEnvOverrides(),
 		InstanceID:       vulnhubDefaultInstanceID,
-		BlockNewInRetest: true,
+		BlockNewInRetest: false,
 		TimeoutSeconds:   vulnhubDefaultTimeoutSeconds,
 	}
 	if cfgErr != nil {
@@ -206,6 +210,7 @@ func vulnhubSettingsFromEffective(cfg config.Vulnhub, cfgErr error, configPath s
 		view.TimeoutSeconds = vulnhubDefaultTimeoutSeconds
 	}
 	view.AuthHeaderSet = vulnhubAuthHeaderIsCustom(cfg.AuthHeader)
+	view.Proxy = vulnhub.MaskProxy(cfg.Proxy)
 	return view
 }
 
@@ -447,6 +452,20 @@ func applyVulnhubSettingsPut(before config.Vulnhub, req vulnhubSettingsPutReques
 	}
 	after.AuthHeader = header
 
+	// proxy: omitted keeps the file value; an explicit empty string clears it
+	// (direct connect). A non-empty value must pass the shared proxy grammar
+	// (http/https/socks5/socks5h, optional credentials). The value is saved
+	// verbatim (trimmed); only masked forms are ever returned by GET/status.
+	if req.Proxy != nil {
+		p := strings.TrimSpace(*req.Proxy)
+		if p != "" {
+			if _, err := vulnhub.ParseProxy(p); err != nil {
+				return after, invalidVulnhubSetting("proxy", "proxy is invalid: "+err.Error())
+			}
+		}
+		after.Proxy = p
+	}
+
 	return after, nil
 }
 
@@ -516,6 +535,10 @@ func vulnhubRestartRequired(before, after config.Vulnhub) bool {
 		return true
 	}
 	if vulnhubFileScopeGuard(before) != vulnhubFileScopeGuard(after) {
+		return true
+	}
+	// The heartbeat and scope loops cache the egress proxy at startup.
+	if strings.TrimSpace(before.Proxy) != strings.TrimSpace(after.Proxy) {
 		return true
 	}
 	return false
@@ -602,7 +625,7 @@ func encodeVulnhubFileBlock(cfg config.Vulnhub, previous json.RawMessage) (json.
 	known := map[string]struct{}{
 		"baseUrl": {}, "apiKey": {}, "projectIds": {}, "defaultProjectId": {},
 		"instanceId": {}, "autoSubmit": {}, "blockNewInRetest": {}, "bulkAsync": {},
-		"scopeGuard": {}, "timeoutSeconds": {}, "authHeader": {},
+		"scopeGuard": {}, "timeoutSeconds": {}, "authHeader": {}, "proxy": {},
 	}
 	for k, v := range prevMap {
 		if _, ok := known[k]; ok {
@@ -769,5 +792,6 @@ func newVulnhubReadClient(cfg config.Vulnhub) (*vulnhub.Client, error) {
 		AuthHeader: cfg.AuthHeader,
 		Timeout:    time.Duration(cfg.TimeoutSeconds) * time.Second,
 		UserAgent:  "artex/" + BuildVersion,
+		Proxy:      cfg.Proxy,
 	})
 }

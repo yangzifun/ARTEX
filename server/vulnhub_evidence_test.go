@@ -47,21 +47,6 @@ type fakeVulnhubEvidenceAPI struct {
 	uploadProject string
 	uploadErr     error
 	failUploadAt  int // 1-based upload attempt that fails; 0 with uploadErr => always fail
-
-	signedReq vulnhub.SignedEvidenceURLInput
-	signedRes *vulnhub.SignedEvidenceURLResult
-	signedErr error
-
-	attachType   string
-	attachTarget string
-	attachIn     vulnhub.AttachEvidenceInput
-	attachRes    json.RawMessage
-	attachErr    error
-
-	updateID  string
-	updateIn  vulnhub.UpdateEvidenceInput
-	updateRes *vulnhub.EvidenceDetail
-	updateErr error
 }
 
 func newFakeVulnhubEvidenceAPI() *fakeVulnhubEvidenceAPI {
@@ -134,48 +119,6 @@ func (f *fakeVulnhubEvidenceAPI) ListVulnEvidences(_ context.Context, vulnID str
 		return nil, f.vulnListErr
 	}
 	return f.vulnList, nil
-}
-
-func (f *fakeVulnhubEvidenceAPI) SignedEvidenceURLs(_ context.Context, in vulnhub.SignedEvidenceURLInput) (*vulnhub.SignedEvidenceURLResult, error) {
-	f.record("SignedEvidenceURLs")
-	f.signedReq = in
-	if f.signedErr != nil {
-		return nil, f.signedErr
-	}
-	return f.signedRes, nil
-}
-
-func (f *fakeVulnhubEvidenceAPI) AttachEvidence(_ context.Context, targetType, targetID string, in vulnhub.AttachEvidenceInput) (json.RawMessage, error) {
-	f.record("AttachEvidence:" + targetType + ":" + targetID)
-	f.attachType, f.attachTarget, f.attachIn = targetType, targetID, in
-	if f.attachErr != nil {
-		return nil, f.attachErr
-	}
-	return f.attachRes, nil
-}
-
-func (f *fakeVulnhubEvidenceAPI) UpdateEvidence(_ context.Context, evidenceID string, in vulnhub.UpdateEvidenceInput) (*vulnhub.EvidenceDetail, error) {
-	f.record("UpdateEvidence:" + evidenceID)
-	f.updateID, f.updateIn = evidenceID, in
-	if f.updateErr != nil {
-		return nil, f.updateErr
-	}
-	if f.updateRes != nil {
-		cp := *f.updateRes
-		return &cp, nil
-	}
-	ev, ok := f.evidences[evidenceID]
-	if !ok {
-		return nil, &vulnhub.APIError{Status: http.StatusNotFound, Code: "EVIDENCE_NOT_FOUND", Message: "证据不存在"}
-	}
-	cp := *ev
-	if in.Caption != nil {
-		c := *in.Caption
-		cp.Caption = &c
-	}
-	f.evidences[evidenceID] = &cp
-	out := cp
-	return &out, nil
 }
 
 func (f *fakeVulnhubEvidenceAPI) GetEvidenceTarget(_ context.Context, targetType, targetID string) (*vulnhub.EvidenceTarget, error) {
@@ -808,335 +751,6 @@ func TestVulnhubEvidenceUploadHalted(t *testing.T) {
 	}
 }
 
-// --- signed URLs ---
-
-func TestVulnhubEvidenceSignedURLsAllowlistAndRewriting(t *testing.T) {
-	ctx := context.Background()
-	api := newFakeVulnhubEvidenceAPI()
-	api.seedEvidence("e1", "p1")
-	api.seedEvidence("e2", "p2")
-	api.signedRes = &vulnhub.SignedEvidenceURLResult{Items: []vulnhub.SignedEvidenceURL{
-		{Path: "/uploads/o1/p1/ab/x.png", URL: "/uploads/o1/p1/ab/x.png?sig=abc&exp=1790000000", ExpiresAt: "2026-12-23T12:05:00.000Z", EvidenceID: "e1"},
-		{Path: "/uploads/o1/p1/cd/y.png", URL: "/uploads/o1/p1/cd/y.png?sig=def&exp=1790000000", ExpiresAt: "2026-12-23T12:05:00.000Z"},
-	}}
-	es := newTestVulnhubEvidenceService(api, newMemVulnhubStore(), testVulnhubConfig())
-
-	out, err := es.SignedURLs(ctx, &vulnhubEvidenceSignedURLRequest{
-		Paths:       []string{"/uploads/o1/p1/ab/x.png", "o1/p1/ab/x.png"},
-		EvidenceIDs: []string{"e1", "missing", "e1"},
-	})
-	if err != nil {
-		t.Fatalf("SignedURLs: %v", err)
-	}
-	if len(out.Items) != 2 {
-		t.Fatalf("items = %+v", out.Items)
-	}
-	if out.Items[0].URL != "https://vh.example/uploads/o1/p1/ab/x.png?sig=abc&exp=1790000000" ||
-		out.Items[0].RelativeURL != "/uploads/o1/p1/ab/x.png?sig=abc&exp=1790000000" {
-		t.Fatalf("rewritten item = %+v", out.Items[0])
-	}
-	if out.Items[0].EvidenceID != "e1" || out.Items[0].ExpiresAt == "" {
-		t.Fatalf("item metadata = %+v", out.Items[0])
-	}
-	if len(out.ProjectIDs) != 1 || out.ProjectIDs[0] != "p1" {
-		t.Fatalf("project ids = %v", out.ProjectIDs)
-	}
-	// One detail lookup for the deduplicated id; the unknown id is ignored.
-	if n := api.callsWithPrefix("GetEvidence:"); n != 2 {
-		t.Fatalf("GetEvidence calls = %d, want 2 (e1, missing): %v", n, api.calls)
-	}
-	if len(api.signedReq.Paths) != 2 || len(api.signedReq.EvidenceIDs) != 3 {
-		t.Fatalf("signed request = %+v", api.signedReq)
-	}
-
-	// A path carrying a non-allowlisted project rejects the whole batch before
-	// any remote call.
-	before := len(api.calls)
-	_, err = es.SignedURLs(ctx, &vulnhubEvidenceSignedURLRequest{Paths: []string{"/uploads/o1/p2/ab/x.png"}})
-	if ee := asVulnhubEvidenceError(t, err); ee.Status != http.StatusForbidden || ee.Code != "ARTEX_PROJECT_DENIED" {
-		t.Fatalf("denied path = %+v", ee)
-	}
-	if len(api.calls) != before {
-		t.Fatalf("denied path reached the platform: %v", api.calls[before:])
-	}
-
-	// A known evidence id from a foreign project rejects the batch.
-	before = len(api.calls)
-	signedBefore := api.callsWithPrefix("SignedEvidenceURLs")
-	_, err = es.SignedURLs(ctx, &vulnhubEvidenceSignedURLRequest{EvidenceIDs: []string{"e1", "e2"}})
-	if ee := asVulnhubEvidenceError(t, err); ee.Status != http.StatusForbidden || ee.Code != "ARTEX_PROJECT_DENIED" {
-		t.Fatalf("foreign id = %+v", ee)
-	}
-	if api.callsWithPrefix("SignedEvidenceURLs") != signedBefore {
-		t.Fatalf("foreign id still signed: %v", api.calls)
-	}
-	if len(api.calls) != before+2 {
-		t.Fatalf("unexpected foreign id lookup calls: %v", api.calls[before:])
-	}
-
-	// logos/... are organization logos, not project evidence: no project check.
-	api.signedReq = vulnhub.SignedEvidenceURLInput{}
-	api.signedRes = &vulnhub.SignedEvidenceURLResult{Items: []vulnhub.SignedEvidenceURL{}}
-	if _, err := es.SignedURLs(ctx, &vulnhubEvidenceSignedURLRequest{Paths: []string{"logos/o1/logo.png"}}); err != nil {
-		t.Fatalf("logo signed-url: %v", err)
-	}
-	if len(api.signedReq.Paths) != 1 || api.signedReq.Paths[0] != "logos/o1/logo.png" {
-		t.Fatalf("logo signed request = %+v", api.signedReq)
-	}
-}
-
-func TestVulnhubEvidenceSignedURLsValidation(t *testing.T) {
-	ctx := context.Background()
-	api := newFakeVulnhubEvidenceAPI()
-	es := newTestVulnhubEvidenceService(api, newMemVulnhubStore(), testVulnhubConfig())
-	tooMany := make([]string, vulnhub.MaxSignedEvidenceURLs+1)
-	for i := range tooMany {
-		tooMany[i] = "e1"
-	}
-	cases := []struct {
-		name string
-		req  vulnhubEvidenceSignedURLRequest
-		code string
-	}{
-		{"empty", vulnhubEvidenceSignedURLRequest{}, "EVIDENCE_SIGNED_URL_INPUT_REQUIRED"},
-		{"too many", vulnhubEvidenceSignedURLRequest{EvidenceIDs: tooMany}, "EVIDENCE_SIGNED_URL_TOO_MANY"},
-		{"empty path", vulnhubEvidenceSignedURLRequest{Paths: []string{" "}}, "EVIDENCE_PATH_INVALID"},
-		{"traversal", vulnhubEvidenceSignedURLRequest{Paths: []string{"/uploads/o1/p1/../p2/x.png"}}, "EVIDENCE_PATH_INVALID"},
-		{"encoded traversal", vulnhubEvidenceSignedURLRequest{Paths: []string{"/uploads/o1/p1/%2e%2e/p2/x.png"}}, "EVIDENCE_PATH_INVALID"},
-		{"absolute url", vulnhubEvidenceSignedURLRequest{Paths: []string{"https://evil.example/uploads/o1/p1/x.png"}}, "EVIDENCE_PATH_INVALID"},
-		{"no project", vulnhubEvidenceSignedURLRequest{Paths: []string{"foo/bar.png"}}, "EVIDENCE_PATH_INVALID"},
-		{"hidden segment", vulnhubEvidenceSignedURLRequest{Paths: []string{"/uploads/o1/p1/.secret/x.png"}}, "EVIDENCE_PATH_INVALID"},
-		{"empty evidence id", vulnhubEvidenceSignedURLRequest{EvidenceIDs: []string{" "}}, "EVIDENCE_ID_INVALID"},
-		{"overlong path", vulnhubEvidenceSignedURLRequest{Paths: []string{"/uploads/o1/p1/" + strings.Repeat("a", 520) + ".png"}}, "EVIDENCE_PATH_INVALID"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := es.SignedURLs(ctx, &tc.req)
-			if ee := asVulnhubEvidenceError(t, err); ee.Status != http.StatusBadRequest || ee.Code != tc.code {
-				t.Fatalf("error = %+v, want 400/%s", ee, tc.code)
-			}
-		})
-	}
-	if len(api.calls) != 0 {
-		t.Fatalf("invalid signed-url requests made remote calls: %v", api.calls)
-	}
-}
-
-func TestVulnhubEvidenceSignedURLsPlatformError(t *testing.T) {
-	ctx := context.Background()
-	api := newFakeVulnhubEvidenceAPI()
-	api.seedEvidence("e1", "p1")
-	api.signedErr = &vulnhub.APIError{Status: http.StatusBadRequest, Code: "INVALID_UPLOAD_PATH", Message: "非法上传路径"}
-	es := newTestVulnhubEvidenceService(api, newMemVulnhubStore(), testVulnhubConfig())
-	_, err := es.SignedURLs(ctx, &vulnhubEvidenceSignedURLRequest{EvidenceIDs: []string{"e1"}})
-	ee := asVulnhubEvidenceError(t, err)
-	if ee.Status != http.StatusBadRequest || ee.Code != "INVALID_UPLOAD_PATH" || ee.UpstreamStatus != http.StatusBadRequest {
-		t.Fatalf("platform signed-url error = %+v", ee)
-	}
-}
-
-func TestVulnhubPlatformUploadBase(t *testing.T) {
-	cases := map[string]string{
-		"https://vh.example/api/v1":         "https://vh.example",
-		"https://vh.example/api/v1/":        "https://vh.example",
-		"https://vh.example":                "https://vh.example",
-		"http://127.0.0.1:8080/base/api/v1": "http://127.0.0.1:8080/base",
-		"              ":                    "",
-		"not a url":                         "",
-	}
-	for in, want := range cases {
-		if got := vulnhubPlatformUploadBase(in); got != want {
-			t.Errorf("vulnhubPlatformUploadBase(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
-
-// --- attach ---
-
-func TestVulnhubEvidenceAttachVulnAndChain(t *testing.T) {
-	ctx := context.Background()
-	api := newFakeVulnhubEvidenceAPI()
-	api.seedEvidence("e1", "p1")
-	api.seedTarget("vuln", "v1", "p1")
-	api.seedTarget("chain", "c1", "p1")
-	api.attachRes = json.RawMessage(`{"id":"e1","projectId":"p1","vulnId":"v1","sortOrder":3,"linked":true}`)
-	es := newTestVulnhubEvidenceService(api, newMemVulnhubStore(), testVulnhubConfig())
-	sortOrder := 3
-
-	out, err := es.Attach(ctx, &vulnhubEvidenceAttachRequest{TargetType: "vuln", TargetID: "v1", EvidenceID: "e1", SortOrder: &sortOrder})
-	if err != nil {
-		t.Fatalf("Attach(vuln): %v", err)
-	}
-	if out.TargetType != "vuln" || out.TargetID != "v1" || out.EvidenceID != "e1" || out.ProjectID != "p1" || string(out.Response) != string(api.attachRes) {
-		t.Fatalf("outcome = %+v", out)
-	}
-	if api.attachType != "vuln" || api.attachTarget != "v1" || api.attachIn.EvidenceID != "e1" || api.attachIn.SortOrder == nil || *api.attachIn.SortOrder != 3 {
-		t.Fatalf("platform attach input = type %q target %q in %+v", api.attachType, api.attachTarget, api.attachIn)
-	}
-	wantCalls := []string{"GetEvidence:e1", "GetEvidenceTarget:vuln:v1", "AttachEvidence:vuln:v1"}
-	if len(api.calls) != len(wantCalls) {
-		t.Fatalf("calls = %v, want %v", api.calls, wantCalls)
-	}
-	for i := range wantCalls {
-		if api.calls[i] != wantCalls[i] {
-			t.Errorf("call[%d] = %q, want %q", i, api.calls[i], wantCalls[i])
-		}
-	}
-
-	// Chain: platform returns the chain detail; sortOrder is never sent.
-	api.attachRes = json.RawMessage(`{"id":"c1","projectId":"p1","evidences":[{"evidenceId":"e1"}]}`)
-	out2, err := es.Attach(ctx, &vulnhubEvidenceAttachRequest{TargetType: "chain", TargetID: "c1", EvidenceID: "e1", SortOrder: &sortOrder})
-	if err != nil {
-		t.Fatalf("Attach(chain): %v", err)
-	}
-	if out2.TargetType != "chain" || string(out2.Response) != string(api.attachRes) {
-		t.Fatalf("chain outcome = %+v", out2)
-	}
-	if api.attachType != "chain" || api.attachTarget != "c1" || api.attachIn.SortOrder != nil {
-		t.Fatalf("chain attach input = type %q target %q in %+v", api.attachType, api.attachTarget, api.attachIn)
-	}
-}
-
-func TestVulnhubEvidenceAttachGuardsAndErrors(t *testing.T) {
-	ctx := context.Background()
-	api := newFakeVulnhubEvidenceAPI()
-	api.seedEvidence("e1", "p1")
-	api.seedTarget("vuln", "v1", "p1")
-	api.seedTarget("chain", "c3", "p3")
-	api.attachRes = json.RawMessage(`{"id":"e1","linked":true}`)
-	cfg := testVulnhubConfig()
-	cfg.ProjectIDs = []string{"p1", "p3"}
-	es := newTestVulnhubEvidenceService(api, newMemVulnhubStore(), cfg)
-
-	if _, err := es.Attach(ctx, &vulnhubEvidenceAttachRequest{TargetType: "file", TargetID: "v1", EvidenceID: "e1"}); asVulnhubEvidenceError(t, err).Code != "TARGET_TYPE_INVALID" {
-		t.Fatalf("bad targetType: %v", err)
-	}
-	if _, err := es.Attach(ctx, &vulnhubEvidenceAttachRequest{TargetType: "vuln", TargetID: "v1", EvidenceID: "e1", SortOrder: new(int)}); err != nil {
-		t.Fatalf("sortOrder=0 should be accepted: %v", err)
-	}
-
-	// Evidence and target in different (both allowed) projects => 400, zero attach.
-	api.calls = nil
-	_, err := es.Attach(ctx, &vulnhubEvidenceAttachRequest{TargetType: "chain", TargetID: "c3", EvidenceID: "e1"})
-	if ee := asVulnhubEvidenceError(t, err); ee.Status != http.StatusBadRequest || ee.Code != "EVIDENCE_PROJECT_MISMATCH" {
-		t.Fatalf("mismatch error = %+v", ee)
-	}
-	if n := api.callsWithPrefix("AttachEvidence"); n != 0 {
-		t.Fatalf("mismatch still attached: %v", api.calls)
-	}
-
-	// Evidence owned by a non-allowlisted project.
-	api.seedEvidence("e2", "p2")
-	api.calls = nil
-	if _, err := es.Attach(ctx, &vulnhubEvidenceAttachRequest{TargetType: "vuln", TargetID: "v1", EvidenceID: "e2"}); asVulnhubEvidenceError(t, err).Code != "ARTEX_PROJECT_DENIED" {
-		t.Fatalf("foreign evidence attach: %v", err)
-	}
-	if len(api.calls) != 1 {
-		t.Fatalf("foreign evidence should stop after evidence lookup: %v", api.calls)
-	}
-
-	// Target owned by a non-allowlisted project.
-	api.seedEvidence("e3", "p1")
-	api.seedTarget("chain", "c2", "p2")
-	api.calls = nil
-	if _, err := es.Attach(ctx, &vulnhubEvidenceAttachRequest{TargetType: "chain", TargetID: "c2", EvidenceID: "e3"}); asVulnhubEvidenceError(t, err).Code != "ARTEX_PROJECT_DENIED" {
-		t.Fatalf("foreign target attach: %v", err)
-	}
-	if n := api.callsWithPrefix("AttachEvidence"); n != 0 {
-		t.Fatalf("foreign target still attached: %v", api.calls)
-	}
-
-	// Unknown evidence / unknown target.
-	if _, err := es.Attach(ctx, &vulnhubEvidenceAttachRequest{TargetType: "vuln", TargetID: "v1", EvidenceID: "e404"}); asVulnhubEvidenceError(t, err).Code != "EVIDENCE_NOT_FOUND" {
-		t.Fatalf("missing evidence attach: %v", err)
-	}
-	if _, err := es.Attach(ctx, &vulnhubEvidenceAttachRequest{TargetType: "vuln", TargetID: "v404", EvidenceID: "e1"}); asVulnhubEvidenceError(t, err).Code != "VULN_NOT_FOUND" {
-		t.Fatalf("missing vuln attach: %v", err)
-	}
-	if _, err := es.Attach(ctx, &vulnhubEvidenceAttachRequest{TargetType: "chain", TargetID: "c404", EvidenceID: "e1"}); asVulnhubEvidenceError(t, err).Code != "CHAIN_NOT_FOUND" {
-		t.Fatalf("missing chain attach: %v", err)
-	}
-
-	// Negative sortOrder.
-	neg := -1
-	if _, err := es.Attach(ctx, &vulnhubEvidenceAttachRequest{TargetType: "vuln", TargetID: "v1", EvidenceID: "e1", SortOrder: &neg}); asVulnhubEvidenceError(t, err).Code != "SORT_ORDER_INVALID" {
-		t.Fatalf("negative sortOrder: %v", err)
-	}
-
-	// Halted => 409, zero calls.
-	halted := newTestVulnhubEvidenceService(api, newMemVulnhubStore(), cfg)
-	halted.store = haltedEvidenceStore(halted)
-	api.calls = nil
-	if _, err := halted.Attach(ctx, &vulnhubEvidenceAttachRequest{TargetType: "vuln", TargetID: "v1", EvidenceID: "e1"}); asVulnhubEvidenceError(t, err).Code != "VULNHUB_HALTED" {
-		t.Fatalf("halted attach: %v", err)
-	}
-	if len(api.calls) != 0 {
-		t.Fatalf("halted attach reached the platform: %v", api.calls)
-	}
-
-	// Attach 401 => halt persisted, 502 halted.
-	api.attachErr = &vulnhub.APIError{Status: http.StatusUnauthorized, Code: "ARTEX_KEY_REVOKED", Message: "revoked"}
-	store := newMemVulnhubStore()
-	es4 := newTestVulnhubEvidenceService(api, store, testVulnhubConfig())
-	_, err = es4.Attach(ctx, &vulnhubEvidenceAttachRequest{TargetType: "vuln", TargetID: "v1", EvidenceID: "e1"})
-	if ee := asVulnhubEvidenceError(t, err); ee.Status != http.StatusBadGateway || !ee.Halted || store.halt == nil {
-		t.Fatalf("attach 401 = %+v halt=%+v", ee, store.halt)
-	}
-}
-
-// --- update ---
-
-func TestVulnhubEvidenceUpdate(t *testing.T) {
-	ctx := context.Background()
-	api := newFakeVulnhubEvidenceAPI()
-	api.seedEvidence("e1", "p1")
-	api.seedEvidence("e2", "p2")
-	es := newTestVulnhubEvidenceService(api, newMemVulnhubStore(), testVulnhubConfig())
-	caption := "新的说明"
-	ev, err := es.Update(ctx, "e1", &vulnhubEvidenceUpdateRequest{Caption: &caption})
-	if err != nil {
-		t.Fatalf("Update: %v", err)
-	}
-	if ev.Caption == nil || *ev.Caption != caption || api.updateID != "e1" || api.updateIn.Caption == nil || *api.updateIn.Caption != caption {
-		t.Fatalf("updated = %+v api in = %+v", ev, api.updateIn)
-	}
-	// Empty caption clears the caption (explicit pointer to "").
-	empty := ""
-	if ev, err = es.Update(ctx, "e1", &vulnhubEvidenceUpdateRequest{Caption: &empty}); err != nil || ev.Caption == nil || *ev.Caption != "" {
-		t.Fatalf("clear caption = %+v err=%v", ev, err)
-	}
-
-	api.calls = nil
-	if _, err := es.Update(ctx, "e2", &vulnhubEvidenceUpdateRequest{Caption: &caption}); asVulnhubEvidenceError(t, err).Code != "ARTEX_PROJECT_DENIED" {
-		t.Fatalf("foreign update: %v", err)
-	}
-	if n := api.callsWithPrefix("UpdateEvidence"); n != 0 || len(api.calls) != 1 {
-		t.Fatalf("foreign update reached the platform: %v", api.calls)
-	}
-	if _, err := es.Update(ctx, "e1", &vulnhubEvidenceUpdateRequest{Caption: new(string)}); err != nil {
-		t.Fatalf("no-op update: %v", err)
-	}
-
-	long := strings.Repeat("长", 501)
-	api.calls = nil
-	if _, err := es.Update(ctx, "e1", &vulnhubEvidenceUpdateRequest{Caption: &long}); asVulnhubEvidenceError(t, err).Code != "EVIDENCE_CAPTION_INVALID" {
-		t.Fatalf("long caption: %v", err)
-	}
-	if len(api.calls) != 0 {
-		t.Fatalf("invalid caption reached the platform: %v", api.calls)
-	}
-
-	halted := newTestVulnhubEvidenceService(api, newMemVulnhubStore(), testVulnhubConfig())
-	halted.store = haltedEvidenceStore(halted)
-	api.calls = nil
-	if _, err := halted.Update(ctx, "e1", &vulnhubEvidenceUpdateRequest{Caption: &caption}); asVulnhubEvidenceError(t, err).Code != "VULNHUB_HALTED" {
-		t.Fatalf("halted update: %v", err)
-	}
-	if len(api.calls) != 0 {
-		t.Fatalf("halted update reached the platform: %v", api.calls)
-	}
-}
-
 // --- error mapping / halt ---
 
 func TestVulnhubEvidenceUpstreamErrorMapping(t *testing.T) {
@@ -1207,8 +821,8 @@ func TestVulnhubEvidence401HaltsAndBlocksWrites(t *testing.T) {
 	if len(api.calls) != calls {
 		t.Fatalf("halted upload reached the platform: %v", api.calls[calls:])
 	}
-	// Signed-url is a read: it is not pre-blocked by the halt (the platform's
-	// 401 response would re-confirm it). List is a read too.
+	// List is a read: it is not pre-blocked by the halt (the platform's 401
+	// response would re-confirm it).
 	api.listResult = &vulnhub.EvidenceList{Items: []vulnhub.EvidenceDetail{}, Total: 0, Page: 1, PageSize: 50}
 	if _, _, err := es.List(ctx, vulnhubEvidenceListQuery{}); err != nil {
 		t.Fatalf("read after halt should still reach the platform: %v", err)
@@ -1312,9 +926,6 @@ func TestVulnhubEvidenceRoutesRegistered(t *testing.T) {
 		{http.MethodGet, "/api/vulnhub/evidences", "GET /api/vulnhub/evidences"},
 		{http.MethodPost, "/api/vulnhub/evidences", "POST /api/vulnhub/evidences"},
 		{http.MethodGet, "/api/vulnhub/evidences/e1", "GET /api/vulnhub/evidences/{id}"},
-		{http.MethodPatch, "/api/vulnhub/evidences/e1", "PATCH /api/vulnhub/evidences/{id}"},
-		{http.MethodPost, "/api/vulnhub/evidences/signed-url", "POST /api/vulnhub/evidences/signed-url"},
-		{http.MethodPost, "/api/vulnhub/evidences/attach", "POST /api/vulnhub/evidences/attach"},
 		{http.MethodGet, "/api/vulnhub/vulns/v1/evidences", "GET /api/vulnhub/vulns/{vulnId}/evidences"},
 	}
 	for _, tc := range cases {
@@ -1324,8 +935,12 @@ func TestVulnhubEvidenceRoutesRegistered(t *testing.T) {
 			t.Errorf("%s %s matched %q, want %q", tc.method, tc.path, pattern, tc.want)
 		}
 	}
-	// Wrong methods must not resolve to a handler.
+	// The attach/signed-url/caption write routes were removed in v19 (outside
+	// the ARTEX key whitelist); wrong methods must not resolve to a handler.
 	for _, tc := range []struct{ method, path string }{
+		{http.MethodPatch, "/api/vulnhub/evidences/e1"},
+		{http.MethodPost, "/api/vulnhub/evidences/signed-url"},
+		{http.MethodPost, "/api/vulnhub/evidences/attach"},
 		{http.MethodPost, "/api/vulnhub/evidences/e1"},
 		{http.MethodGet, "/api/vulnhub/vulns/v1/evidences/extra"},
 		{http.MethodGet, "/api/vulnhub/evidences/e1/extra"},
@@ -1476,15 +1091,8 @@ func TestVulnhubEvidenceHandlersListGetAndVulnList(t *testing.T) {
 	}
 }
 
-func TestVulnhubEvidenceHandlersUploadSignedURLAttachUpdate(t *testing.T) {
+func TestVulnhubEvidenceHandlersUpload(t *testing.T) {
 	api := newFakeVulnhubEvidenceAPI()
-	api.seedEvidence("e1", "p1")
-	api.seedTarget("vuln", "v1", "p1")
-	api.attachRes = json.RawMessage(`{"id":"e1","projectId":"p1","vulnId":"v1","sortOrder":0,"linked":true}`)
-	api.signedRes = &vulnhub.SignedEvidenceURLResult{Items: []vulnhub.SignedEvidenceURL{
-		{Path: "/uploads/o1/p1/ab/x.png", URL: "/uploads/o1/p1/ab/x.png?sig=abc&exp=1790000000", ExpiresAt: "2026-12-23T12:05:00.000Z", EvidenceID: "e1"},
-	}}
-	api.vulnList = &vulnhub.EvidenceList{Items: []vulnhub.EvidenceDetail{{ID: "e1", ProjectID: "p1"}}, Total: 1}
 	es := newTestVulnhubEvidenceService(api, newMemVulnhubStore(), testVulnhubConfig())
 	s := &Server{}
 
@@ -1545,66 +1153,6 @@ func TestVulnhubEvidenceHandlersUploadSignedURLAttachUpdate(t *testing.T) {
 		if m["code"] != "BAD_JSON" {
 			t.Fatalf("bad body %q = %v", raw, m)
 		}
-	}
-
-	// POST signed-url => absolute platform URL + relativeUrl.
-	req = httptest.NewRequest(http.MethodPost, "/api/vulnhub/evidences/signed-url",
-		strings.NewReader(`{"paths":["/uploads/o1/p1/ab/x.png"],"evidenceIds":["e1"]}`))
-	rec = httptest.NewRecorder()
-	s.handleVulnhubEvidenceSignedURLs(rec, req, evidenceFactoryFor(es))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("signed-url status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	var signedBody struct {
-		OK         bool                        `json:"ok"`
-		Items      []vulnhub.SignedEvidenceURL `json:"items"`
-		Total      int                         `json:"total"`
-		ProjectIDs []string                    `json:"project_ids"`
-	}
-	decodeVulnhubEvidenceTestJSON(t, rec, &signedBody)
-	if !signedBody.OK || signedBody.Total != 1 || len(signedBody.Items) != 1 ||
-		signedBody.Items[0].URL != "https://vh.example/uploads/o1/p1/ab/x.png?sig=abc&exp=1790000000" ||
-		signedBody.Items[0].RelativeURL == "" || len(signedBody.ProjectIDs) != 1 || signedBody.ProjectIDs[0] != "p1" {
-		t.Fatalf("signed-url body = %+v", signedBody)
-	}
-
-	// POST attach => receipt with the raw platform response embedded as an object.
-	req = httptest.NewRequest(http.MethodPost, "/api/vulnhub/evidences/attach",
-		strings.NewReader(`{"targetType":"vuln","targetId":"v1","evidenceId":"e1"}`))
-	rec = httptest.NewRecorder()
-	s.handleVulnhubEvidenceAttach(rec, req, evidenceFactoryFor(es))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("attach status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	var attachBody struct {
-		OK         bool           `json:"ok"`
-		TargetType string         `json:"targetType"`
-		TargetID   string         `json:"targetId"`
-		EvidenceID string         `json:"evidenceId"`
-		ProjectID  string         `json:"project_id"`
-		Response   map[string]any `json:"response"`
-	}
-	decodeVulnhubEvidenceTestJSON(t, rec, &attachBody)
-	if !attachBody.OK || attachBody.TargetType != "vuln" || attachBody.TargetID != "v1" || attachBody.EvidenceID != "e1" ||
-		attachBody.ProjectID != "p1" || attachBody.Response["linked"] != true || attachBody.Response["id"] != "e1" {
-		t.Fatalf("attach body = %+v", attachBody)
-	}
-
-	// PATCH update.
-	req = httptest.NewRequest(http.MethodPatch, "/api/vulnhub/evidences/e1", strings.NewReader(`{"caption":"更新说明"}`))
-	req.SetPathValue("id", "e1")
-	rec = httptest.NewRecorder()
-	s.handleVulnhubEvidenceUpdate(rec, req, evidenceFactoryFor(es))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("update status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	var updateBody struct {
-		OK       bool                    `json:"ok"`
-		Evidence *vulnhub.EvidenceDetail `json:"evidence"`
-	}
-	decodeVulnhubEvidenceTestJSON(t, rec, &updateBody)
-	if !updateBody.OK || updateBody.Evidence == nil || updateBody.Evidence.Caption == nil || *updateBody.Evidence.Caption != "更新说明" {
-		t.Fatalf("update body = %+v", updateBody)
 	}
 }
 

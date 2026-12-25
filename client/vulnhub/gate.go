@@ -1,7 +1,10 @@
 package vulnhub
 
 import (
+	"encoding/json"
+	"math"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -95,6 +98,10 @@ type GateInput struct {
 	VulnType      string
 	TestCases     []VulnTestCase
 	EvidenceCount int
+	// TypeDetails is the platform's type-specific structured proof input
+	// (vuln-type-details.ts). CvssScore only drives an advisory warning.
+	TypeDetails map[string]any
+	CvssScore   *float64
 }
 
 // GateResult is the local mirror of validateVulnCompleteness.
@@ -210,6 +217,9 @@ func EvaluateGate(in GateInput) GateResult {
 		res.Missing = append(res.Missing, *miss)
 	}
 	// Warnings mirror the platform's advisory checks without blocking.
+	if (in.CvssScore == nil || *in.CvssScore == 0) && strings.ToLower(strings.TrimSpace(in.Severity)) != "info" {
+		res.Warnings = append(res.Warnings, "建议补充 CVSS 分值")
+	}
 	if textLen(in.Description) > 0 && textLen(in.Description) < 50 {
 		res.Warnings = append(res.Warnings, "漏洞描述偏短（建议 ≥50 字符，说明成因+影响）")
 	}
@@ -237,21 +247,24 @@ func evaluateProof(in GateInput) *Missing {
 			}
 		}
 	case PocCommand:
-		ok = HasCommandProof(in.Reproduction) || (in.EvidenceCount >= 1 && utf8.RuneCountInString(strings.TrimSpace(in.Reproduction)) >= MinReproProofLen)
+		ok = HasCommandProof(in.Reproduction) ||
+			HasStructuredCommandProof(in.VulnType, in.TypeDetails) ||
+			(in.EvidenceCount >= 1 && utf8.RuneCountInString(strings.TrimSpace(in.Reproduction)) >= MinReproProofLen)
 		if !ok {
 			return &Missing{
 				Key:   "proof",
 				Label: "类型主证明（命令/主机类）",
-				Hint:  "复现步骤给出完整命令+实际输出（≥60 字符），或提供 ≥1 条证据且复现步骤 ≥40 字符",
+				Hint:  "复现步骤给出完整命令+实际输出（≥60 字符），或在类型化信息填写结构化证明（弱口令口令列表/主机+输出/网络与云资源+证据），或提供 ≥1 条证据且复现步骤 ≥40 字符",
 			}
 		}
 	case PocConfig:
-		ok = LookLikeConfigProof(in.Description) || LookLikeConfigProof(in.Reproduction) || in.EvidenceCount >= 1
+		ok = hasStructuredConfigProof(in.TypeDetails, in.Reproduction) ||
+			LookLikeConfigProof(in.Description) || LookLikeConfigProof(in.Reproduction) || in.EvidenceCount >= 1
 		if !ok {
 			return &Missing{
 				Key:   "proof",
 				Label: "类型主证明（配置类）",
-				Hint:  "写明配置项与当前值（≥20 字符），或提供 ≥1 条配置证据",
+				Hint:  "在类型化信息填写配置项 item+当前值 currentValue，或写明配置项与当前值（≥20 字符），或提供 ≥1 条配置证据",
 			}
 		}
 	default:
@@ -285,5 +298,145 @@ func GateForPayload(p PushVulnInput, evidenceCount int) GateResult {
 		Description: p.Description, Reproduction: p.Reproduction, Remediation: p.Remediation,
 		Impact: p.Impact, POC: p.POC, AccessProof: p.AccessProof, VulnType: p.VulnType,
 		TestCases: p.TestCases, EvidenceCount: evidenceCount,
+		TypeDetails: p.TypeDetails, CvssScore: p.CvssScore,
 	})
+}
+
+// --- typeDetails structured proof (mirrors platform vuln-proof.ts /
+// vuln-type-details.ts; thresholds and field semantics are identical) ---
+
+// detailStr normalizes a JSON-decoded scalar the way the platform's str()
+// does: trimmed strings, finite numbers and booleans become strings.
+func detailStr(v any) string {
+	switch t := v.(type) {
+	case string:
+		return strings.TrimSpace(t)
+	case float64:
+		if math.IsInf(t, 0) || math.IsNaN(t) {
+			return ""
+		}
+		return strconv.FormatFloat(t, 'f', -1, 64)
+	case float32:
+		return detailStr(float64(t))
+	case int:
+		return strconv.Itoa(t)
+	case int64:
+		return strconv.FormatInt(t, 10)
+	case bool:
+		return strconv.FormatBool(t)
+	case json.Number:
+		return t.String()
+	}
+	return ""
+}
+
+func firstDetailStr(values ...any) string {
+	for _, v := range values {
+		if s := detailStr(v); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+// typeDetailsSource accepts both the flat shape ({credentials:[...]}) and the
+// type-namespaced draft shape ({weakpwd:{credentials:[...]}}); nested values
+// win, exactly like the platform's resolveSource.
+func typeDetailsSource(vulnType string, details map[string]any) map[string]any {
+	if len(details) == 0 {
+		return nil
+	}
+	if nested, ok := details[vulnType].(map[string]any); ok {
+		merged := make(map[string]any, len(details)+len(nested))
+		for k, v := range details {
+			merged[k] = v
+		}
+		for k, v := range nested {
+			merged[k] = v
+		}
+		return merged
+	}
+	return details
+}
+
+// weakPwdCredentialItems mirrors weakPwdCredentials: object items with a
+// non-empty password (empty-password rows are dropped).
+func weakPwdCredentialItems(details map[string]any) []map[string]any {
+	list, _ := details["credentials"].([]any)
+	out := make([]map[string]any, 0, len(list))
+	for _, item := range list {
+		m, ok := item.(map[string]any)
+		if !ok || detailStr(m["password"]) == "" {
+			continue
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+func hasWeakPwdProof(details map[string]any) bool {
+	for _, item := range weakPwdCredentialItems(details) {
+		if detailStr(item["username"]) != "" &&
+			firstDetailStr(item["service"], item["host"], item["port"]) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func hasHostDetailProof(details map[string]any) bool {
+	return detailStr(details["host"]) != "" && detailStr(details["output"]) != ""
+}
+
+func hasNetworkDetailProof(details map[string]any) bool {
+	return firstDetailStr(details["device"], details["protocol"], details["port"]) != "" &&
+		firstDetailStr(details["evidence"], details["output"], details["command"]) != ""
+}
+
+// HasStructuredCommandProof mirrors hasStructuredCommandProof: the command
+// group's typeDetails-based proof (weakpwd credentials / host+output /
+// privilege output+context / network & cloud core+evidence).
+func HasStructuredCommandProof(vulnType string, details map[string]any) bool {
+	if len(details) == 0 {
+		return false
+	}
+	vt := strings.ToLower(strings.TrimSpace(vulnType))
+	d := typeDetailsSource(vt, details)
+	switch vt {
+	case "weakpwd":
+		return hasWeakPwdProof(d)
+	case "host":
+		return hasHostDetailProof(d)
+	case "privilege":
+		output := firstDetailStr(d["output"], d["result"], d["evidence"])
+		ctx := firstDetailStr(d["command"], d["host"])
+		if ctx == "" {
+			ctx = output
+		}
+		return output != "" && ctx != ""
+	case "network":
+		return hasNetworkDetailProof(d)
+	case "cloud":
+		return firstDetailStr(d["cluster"], d["namespace"], d["resource"]) != "" &&
+			firstDetailStr(d["evidence"], d["output"], d["command"]) != ""
+	default:
+		return hasHostDetailProof(d) || hasNetworkDetailProof(d) || hasWeakPwdProof(d)
+	}
+}
+
+// hasStructuredConfigProof mirrors isConfigSatisfied's typeDetails branch:
+// item + (currentValue|expectedValue|location), or item + reproduction ≥40.
+func hasStructuredConfigProof(details map[string]any, reproduction string) bool {
+	d := typeDetailsSource("misconfig", details)
+	if len(d) == 0 {
+		return false
+	}
+	item := detailStr(d["item"])
+	if item == "" {
+		return false
+	}
+	if firstDetailStr(d["currentValue"], d["expectedValue"], d["location"]) != "" {
+		return true
+	}
+	return utf8.RuneCountInString(strings.TrimSpace(reproduction)) >= MinReproProofLen
 }

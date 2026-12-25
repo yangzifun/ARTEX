@@ -408,16 +408,19 @@ docker compose logs --tail=100 artex
 | `vulnhub.defaultProjectId` | `ARTEX_VULNHUB_DEFAULT_PROJECT_ID` | — | 单项目/默认提交项目；必须在 `projectIds` 内 |
 | `vulnhub.instanceId` | `ARTEX_VULNHUB_INSTANCE_ID` | `default` | 每个部署唯一且稳定（用于 `externalId` = `artex:<instanceId>:finding:<findingId>`，首提后不漂移） |
 | `vulnhub.autoSubmit` | `ARTEX_VULNHUB_AUTO_SUBMIT` | `false` | 生产建议 `false`（人工确认后提交）；开启前完成门禁/范围验收 |
-| `vulnhub.blockNewInRetest` | `ARTEX_VULNHUB_BLOCK_NEW_IN_RETEST` | `true` | 保持 `true`（复测期禁止新发现，D26） |
+| `vulnhub.blockNewInRetest` | `ARTEX_VULNHUB_BLOCK_NEW_IN_RETEST` | `false`（v19 起） | 平台 D26 已放宽复测期新发现，默认放行；仅需要本地收紧时显式 `true`（存量 true 不强制迁移） |
 | `vulnhub.timeoutSeconds` | `ARTEX_VULNHUB_TIMEOUT_SECONDS` | `30` | 30–60；≤600 |
 | `vulnhub.authHeader` | `ARTEX_VULNHUB_AUTH_HEADER` | `x-api-token` | 仅在峰巢侧契约要求时改为 `X-ARTEX-Key` / `bearer` |
 | `vulnhub.bulkAsync` | `ARTEX_VULNHUB_BULK_ASYNC` | `false` | 保留开关；按峰巢侧支持情况启用 |
+| `vulnhub.proxy` | `ARTEX_VULNHUB_PROXY` | 空=直连 | v19 显式出站代理（http/https/socks5/socks5h，可带账密）；**不继承环境 HTTP(S)_PROXY**；status/settings 仅回显掩码 host:port |
 | 心跳周期 | `ARTEX_VULNHUB_HEARTBEAT_SECONDS` | `60` | 30–300；非法/非正值回退 60 |
 | 心跳出口 IP | `ARTEX_VULNHUB_EGRESS_IP` | 空 | 留空由峰巢记录观测到的请求 IP；仅特殊网络需要覆盖 |
 
 - `config.LoadVulnhub()` 在只配置一半（仅 URL 或仅 Key）时报错；全空则视为未配置（相关接口 `configured:false`）。部署验收必须用 `/api/vulnhub/test` 与 `/api/vulnhub/status` 确认。
 - **`autoSubmit`** 默认人工档：finding 入库/报告更新后不自动外发；手动提交入口 `POST /api/exploration/findings/{id}/vulnhub/submit`。是否开启自动档由项目负责人在完成 §10 授权与验收后决定。
 - 未知/未配置的 `vulnhub` 字段不会生效；改配置后需重启进程（`systemctl restart artex-vulnhub`）。
+- **v19 代理迁移**：升级 v0.3.43-vulnhub.19 后峰巢通道默认直连。原依赖环境 `HTTP_PROXY/HTTPS_PROXY` 的部署必须显式配置 `vulnhub.proxy` 或 `ARTEX_VULNHUB_PROXY`（保存后重启生效）；205 现网本就直连，无需迁移。传输错误会包装 `via proxy <掩码串>` 便于定位代理故障。
+- **v19 探活**：`GET /api/health` 无需管理员 JWT（Basic Auth 门若启用仍适用），返回 `ok/version/vulnhub_heartbeat` 摘要（running/halted/consecutive_failures/failure_class/backoff_seconds/last_success_at/next_attempt_at），不含密钥与项目明细；`/api/version` 保持 JWT 鉴权。
 
 ## 8. 峰巢接入：服务密钥、项目授权、心跳与提交监控
 
@@ -453,13 +456,14 @@ curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: applicatio
 - 服务端循环：`server/vulnhub_heartbeat.go`（`startVulnhubHeartbeat`，由 `server.New` 生命周期接线后启动）；默认 60s 一次，带退避；`version` 取 `server.VulnhubVersion`（受管构建 `-X` 注入的 `VERSION`；未注入时回退 `server.BuildVersion`/main.version）；`egressIp` 可空，由峰巢记录观测 IP。
 - 部署验收：峰巢 API 管理/ARTEX 中心应显示本 `instanceId` 的 `version`、`lastHeartbeatAt`、`egressIp`/`client_name`。若未出现：确认构建包含 `server/vulnhub_heartbeat.go`、`server.New` 已调用心跳启动 hook、`ARTEX_VULNHUB_*` 已配置、出站 443 可达、Key 未被吊销。
 - 吊销处理：峰巢撤销/轮换后旧 Key 返回 401 → 本地 `settings` 写入 `vulnhub_halted_*`，后续提交在远端调用前返回 409 `VULNHUB_HALTED`。**轮换**：峰巢签发新 Key → 更新 env/config → 重启；Key hash 变化会自动清旧熔断；或在确认原因后调用 `POST /api/vulnhub/halt/clear`。不要把清熔断当作绕过授权/项目锁定的手段。
+- **v19 可观测与快速恢复**：`GET /api/vulnhub/status` 的 `heartbeat` 增 `next_attempt_at/backoff_seconds/failure_class`（challenge/auth/transport）；WAF 挑战（`VULNHUB_WAF_CHALLENGE`）归传输类，≤2min 退避自动重试、不熔断，UI 显示挑战横幅；连接卡显示下次重试倒计时并提供「立即重试」（`POST /api/vulnhub/heartbeat/retry`，重置退避+即时尝试）；「测试连接」成功同样重置退避；连败 ≥5 经已启用的 notify 渠道告警（每 5 次一次）。401 halt/403 stop 语义不变。
 
 ### 8.4 提交与监控
 
 - 初测：`POST /api/exploration/findings/{id}/vulnhub/submit`（默认人工档），先本地门禁（10 要素/类型证明），再上传证据 → `POST /projects/:id/vulns`；`X-ARTEX-Verification` 仅监控头，不写入 payload；`externalId` 幂等；详见 [VULNHUB-CLIENT.md](VULNHUB-CLIENT.md)。
 - 错误与熔断：4xx 不重试；平台 409 活跃工单返回 `TICKET_CALLBACK_REQUIRED` 不循环重推；401 熔断；平台 5xx/网络 502。所有事件写 `vulnhub_submission_events` 审计。
 - 峰巢侧「API 管理 → 提交监控」核对提交量/失败/阻塞；与 ARTEX `vulnhub_submissions` 状态对照。
-- 复测/工单回调/初测快照等编排以 `CHANGELOG.md` 与后续验收为准（M9）。未接线前，SDK 能力不等于已开放 HTTP 入口。
+- 复测/工单回调/初测快照等编排以 `CHANGELOG.md` 与后续验收为准（M9）。**v19 起复测写口仅走 ticket callback retest 透传**（平台白名单不含 POST /vulns/:id/retests）；链路写/工单回复/证据 attach·signed-url·caption 为平台人工通道（ARTEX 侧路由已删除，见 VULNHUB-CLIENT.md §16.7）。错误码映射表见 §16.8。
 
 ## 9. 自更新禁用、升级、备份与回滚
 

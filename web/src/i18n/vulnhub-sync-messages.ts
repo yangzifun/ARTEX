@@ -72,4 +72,6 @@ export const vulnhubSyncMessages: Record<string, readonly [string, string]> = {
   "vulnhubSync.updatedAt": ["最近刷新：{{time}}", "Last refreshed: {{time}}"],
   "vulnhubSync.findingMissing": ["发现 #{{id}} 可能已删除", "Finding #{{id}} may have been deleted"],
   "vulnhubSync.pendingState": ["等待平台确认", "Pending platform confirmation"],
+  "vulnhubSync.bulkBadge": ["批量", "Bulk"],
+  "vulnhubSync.bulkBadgeTitle": ["来自批量异步作业 {{jobId}}", "From bulk async job {{jobId}}"],
 };

@@ -32,6 +32,9 @@ func (s *Server) registerVulnhub(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/vulnhub/submissions", s.vulnhubSubmissionsList)
 	mux.HandleFunc("POST /api/vulnhub/test", s.vulnhubTest)
 	mux.HandleFunc("POST /api/vulnhub/halt/clear", s.vulnhubClearHalt)
+	// Manual heartbeat retry: resets the backoff and attempts immediately
+	// (v19, P1-3). Inherits the same JWT admin middleware.
+	mux.HandleFunc("POST /api/vulnhub/heartbeat/retry", s.vulnhubHeartbeatRetry)
 	// System settings → 峰巢对接: effective settings GET/PUT (config.json) and
 	// the read-only project picker. All inherit the JWT admin middleware.
 	mux.HandleFunc("GET /api/vulnhub/settings", s.vulnhubSettingsGet)
@@ -57,6 +60,8 @@ func (s *Server) vulnhubSubmitFinding(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ProjectID string `json:"projectId"`
 		Force     bool   `json:"force"`
+		CvssScore   *float64       `json:"cvssScore"`
+		TypeDetails map[string]any `json:"typeDetails"`
 	}
 	if r.Body != nil {
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
@@ -92,6 +97,8 @@ func (s *Server) vulnhubSubmitFinding(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	sub.cvssScore = req.CvssScore
+	sub.typeDetails = req.TypeDetails
 	projectID := strings.TrimSpace(req.ProjectID)
 	out, err := s.runVulnhubSubmitWithRetry(r.Context(), id, func(ctx context.Context) (*vulnhubOutcome, error) {
 		return sub.Submit(ctx, id, projectID, req.Force)
@@ -189,6 +196,8 @@ func (s *Server) vulnhubStatus(w http.ResponseWriter, r *http.Request) {
 	resp["bulk_async"] = cfg.BulkAsyncEnabled()
 	resp["scope_guard_enabled"] = cfg.ScopeGuardEnabled()
 	resp["timeout_seconds"] = cfg.TimeoutSeconds
+	// Masked egress proxy (no credentials); empty = direct connect.
+	resp["proxy"] = vulnhub.MaskProxy(cfg.Proxy)
 	resp["configured"] = cfgErr == nil && cfg.Configured()
 	for k, v := range s.vulnhubRuntimeStatus() {
 		resp[k] = v
@@ -256,7 +265,27 @@ func (s *Server) vulnhubTest(w http.ResponseWriter, r *http.Request) {
 	if halt, herr := sub.store.GetVulnhubHalt(r.Context()); herr == nil && halt != nil {
 		_ = sub.store.ClearVulnhubHalt(r.Context())
 	}
+	// A successful test also resets the heartbeat backoff and triggers an
+	// immediate attempt so the connection card recovers without waiting out
+	// the doubled delay (v19, P1-3).
+	s.VulnhubHeartbeatRetryNow()
 	writeJSON(w, http.StatusOK, out)
+}
+
+// vulnhubHeartbeatRetry implements POST /api/vulnhub/heartbeat/retry.
+func (s *Server) vulnhubHeartbeatRetry(w http.ResponseWriter, r *http.Request) {
+	if !s.VulnhubHeartbeatRetryNow() {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"ok":   false,
+			"code": "VULNHUB_HEARTBEAT_NOT_RUNNING",
+			"error": "心跳循环未运行（未配置、已熔断或 403 停止）；请先修复配置/轮换密钥，必要时重启 ARTEX",
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"heartbeat": s.VulnhubHeartbeatStatus(),
+	})
 }
 
 func (s *Server) vulnhubTestError(w http.ResponseWriter, r *http.Request, sub *vulnhubSubmitter, err error) {

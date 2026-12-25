@@ -18,6 +18,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Spinner } from "@/components/ui/spinner";
+import { isVulnhubProjectAuthCode } from "@/i18n/errors";
 import { useLiveTranslation } from "@/i18n/use-live-translation";
 import { ApiError, api } from "@/lib/api";
 import type { Finding, VulnhubFindingState, VulnhubSubmission, VulnhubSubmissionEvent } from "@/lib/types";
@@ -208,6 +209,11 @@ function SubmissionSummary({ submission }: { submission: VulnhubSubmission }) {
         <div className="min-w-0 sm:col-span-2">
           <dt className="text-muted-foreground">{t("vulnhubAction.stateDialog.fieldLastError")}</dt>
           <dd className="mt-1 break-all whitespace-pre-wrap text-destructive">{lastError}</dd>
+        </div>
+      ) : null}
+      {isVulnhubProjectAuthCode(lastErrorCode) ? (
+        <div className="min-w-0 rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-amber-900 text-xs leading-relaxed sm:col-span-2 dark:text-amber-100">
+          {t("error.vulnhubProjectAuthGuidance")}
         </div>
       ) : null}
     </dl>

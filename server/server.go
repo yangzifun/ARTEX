@@ -1250,10 +1250,36 @@ func (s *Server) Handler() http.Handler {
 
 // --- handlers ---
 
-// health requires the optional Basic Auth gate but no admin JWT, and exposes no application fingerprints.
+// health requires the optional Basic Auth gate but no admin JWT. Since
+// v0.3.43-vulnhub.19 (P3-10) it returns the build version plus a minimal
+// VulnHub heartbeat summary for external liveness probes and archive checks.
+// It never exposes credentials, project details or the API base URL;
+// /api/version keeps the full JWT requirement.
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, 200, map[string]any{"ok": true})
+	out := map[string]any{"ok": true, "version": BuildVersion}
+	if s != nil {
+		hb := s.VulnhubHeartbeatStatus()
+		summary := map[string]any{
+			"running":              hb.Running,
+			"halted":               hb.Halted,
+			"consecutive_failures": hb.ConsecutiveFailures,
+		}
+		if hb.FailureClass != "" {
+			summary["failure_class"] = hb.FailureClass
+		}
+		if hb.BackoffSeconds > 0 {
+			summary["backoff_seconds"] = hb.BackoffSeconds
+		}
+		if !hb.LastSuccessAt.IsZero() {
+			summary["last_success_at"] = hb.LastSuccessAt
+		}
+		if !hb.NextAttemptAt.IsZero() {
+			summary["next_attempt_at"] = hb.NextAttemptAt
+		}
+		out["vulnhub_heartbeat"] = summary
+	}
+	writeJSON(w, 200, out)
 }
 
 // version is protected by the normal JWT middleware and optional Basic Auth gate.

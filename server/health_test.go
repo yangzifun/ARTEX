@@ -72,9 +72,29 @@ func TestHealthGateAndResponse(t *testing.T) {
 						}
 						return
 					}
-					if w.Header().Get("WWW-Authenticate") != "" || len(body) != 1 || body["ok"] != true {
-						t.Fatalf("unexpected health response: %v %s", w.Header(), w.Body.String())
+				if w.Header().Get("WWW-Authenticate") != "" || body["ok"] != true {
+					t.Fatalf("unexpected health response: %v %s", w.Header(), w.Body.String())
+				}
+				// v19 (P3-10): health carries version + a minimal heartbeat
+				// summary, never credentials or project details.
+				if body["version"] != BuildVersion {
+					t.Fatalf("health version=%v want=%s", body["version"], BuildVersion)
+				}
+				hb, ok := body["vulnhub_heartbeat"].(map[string]any)
+				if !ok {
+					t.Fatalf("health missing vulnhub_heartbeat summary: %s", w.Body.String())
+				}
+				if hb["running"] != false || hb["halted"] != false || hb["consecutive_failures"] != float64(0) {
+					t.Fatalf("unexpected idle heartbeat summary: %v", hb)
+				}
+				for _, secret := range []string{"api_key", "api_key_hint", "base_url", "project_ids", "client_id", "client_name", "last_error"} {
+					if _, exists := body[secret]; exists {
+						t.Fatalf("health leaked %s: %s", secret, w.Body.String())
 					}
+					if _, exists := hb[secret]; exists {
+						t.Fatalf("health heartbeat leaked %s: %s", secret, w.Body.String())
+					}
+				}
 				})
 			}
 		})

@@ -11,7 +11,7 @@
 
   All arguments and environment variables are passed through unchanged:
     .\scripts\build-vulnhub.ps1 --help
-    .\scripts\build-vulnhub.ps1 --version 0.3.43-vulnhub.1
+    .\scripts\build-vulnhub.ps1 --version 0.3.43-vulnhub.19
     $env:ARTEX_ALLOW_GO_MISMATCH = '1'
     .\scripts\build-vulnhub.ps1 --skip-web
 

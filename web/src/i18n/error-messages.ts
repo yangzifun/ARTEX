@@ -63,6 +63,10 @@ export const errorMessages = {
     "代理地址无效：{{detail}}",
     "Invalid proxy URL: {{detail}}",
   ],
+  "error.vulnhubProjectAuthGuidance": [
+    "请到峰巢平台「API 管理」检查项目授权与密钥授权范围（pull/upload/callback）。",
+    "Check project authorization and the key's scope grants (pull/upload/callback) under API management in the VulnHub platform.",
+  ],
   "update.available": ["新版本", "Update available"],
   "update.hint": ["发现新版本 {{version}}，点击前往更新", "Version {{version}} is available. Click to update."],
 } satisfies Record<string, readonly [string, string]>;

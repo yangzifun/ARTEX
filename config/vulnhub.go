@@ -7,6 +7,8 @@ import (
 	"os"
 	"strconv"
 	"strings"
+
+	"github.com/Autumn-27/artex/selfupdate"
 )
 
 // Vulnhub is the ARTEX → VulnHub (峰巢) client configuration. It is stored
@@ -23,10 +25,12 @@ type Vulnhub struct {
 	DefaultProjectID string   `json:"defaultProjectId,omitempty"`
 	InstanceID       string   `json:"instanceId,omitempty"`
 	AutoSubmit       bool     `json:"autoSubmit,omitempty"`
-	// BlockNewInRetest defaults to true. When the project is in "retest"
-	// phase, a finding without an existing platform mapping is rejected
-	// locally (RETEST_NEW_VULN_FORBIDDEN). Existing mapped submissions remain
-	// eligible for supplementation.
+	// BlockNewInRetest defaults to FALSE since v0.3.43-vulnhub.19 (P2-4):
+	// the platform relaxed the retest-phase rule (D26, retest-channel
+	// predicate is always false), so new findings during retest are accepted
+	// by the platform and must not be blocked locally by default. An explicit
+	// saved true (or ARTEX_VULNHUB_BLOCK_NEW_IN_RETEST=1) still opts into the
+	// local guard for operators who want it stricter than the platform.
 	BlockNewInRetest *bool `json:"blockNewInRetest,omitempty"`
 	BulkAsync        *bool `json:"bulkAsync,omitempty"`
 	// ScopeGuard enables the M4 project-target hard guard: tool calls that
@@ -37,6 +41,13 @@ type Vulnhub struct {
 	ScopeGuard     *bool  `json:"scopeGuard,omitempty"`
 	TimeoutSeconds int    `json:"timeoutSeconds,omitempty"`
 	AuthHeader     string `json:"authHeader,omitempty"`
+	// Proxy is the explicit egress proxy for the VulnHub channel
+	// (http/https/socks5/socks5h, optional credentials). Empty means DIRECT:
+	// since v0.3.43-vulnhub.19 the client no longer inherits
+	// HTTP_PROXY/HTTPS_PROXY from the process environment. Deployments that
+	// relied on the environment proxy must set vulnhub.proxy or
+	// ARTEX_VULNHUB_PROXY explicitly (see CHANGELOG migration note).
+	Proxy string `json:"proxy,omitempty"`
 }
 
 const (
@@ -51,6 +62,7 @@ const (
 	EnvVulnhubScopeGuard       = "ARTEX_VULNHUB_SCOPE_GUARD"
 	EnvVulnhubTimeoutSeconds   = "ARTEX_VULNHUB_TIMEOUT_SECONDS"
 	EnvVulnhubAuthHeader       = "ARTEX_VULNHUB_AUTH_HEADER"
+	EnvVulnhubProxy            = "ARTEX_VULNHUB_PROXY"
 )
 
 // Configured reports whether both the endpoint and credential are present.
@@ -58,10 +70,13 @@ func (v Vulnhub) Configured() bool {
 	return strings.TrimSpace(v.BaseURL) != "" && strings.TrimSpace(v.APIKey) != ""
 }
 
-// BlockNewInRetestEnabled returns the default-true D26 client-side guard.
+// BlockNewInRetestEnabled returns the D26 client-side guard. Default false
+// (platform-aligned since v19); an explicit file/env value wins, including a
+// saved true from older deployments (not force-migrated; the settings page
+// hints it can be turned off).
 func (v Vulnhub) BlockNewInRetestEnabled() bool {
 	if v.BlockNewInRetest == nil {
-		return true
+		return false
 	}
 	return *v.BlockNewInRetest
 }
@@ -118,6 +133,9 @@ func LoadVulnhub() (Vulnhub, error) {
 	if s := strings.TrimSpace(os.Getenv(EnvVulnhubAuthHeader)); s != "" {
 		v.AuthHeader = s
 	}
+	if s := strings.TrimSpace(os.Getenv(EnvVulnhubProxy)); s != "" {
+		v.Proxy = s
+	}
 	if s, ok := os.LookupEnv(EnvVulnhubAutoSubmit); ok && strings.TrimSpace(s) != "" {
 		b, err := parseEnvBool(s)
 		if err != nil {
@@ -158,6 +176,12 @@ func LoadVulnhub() (Vulnhub, error) {
 	v.DefaultProjectID = strings.TrimSpace(v.DefaultProjectID)
 	v.InstanceID = strings.TrimSpace(v.InstanceID)
 	v.AuthHeader = strings.TrimSpace(v.AuthHeader)
+	v.Proxy = strings.TrimSpace(v.Proxy)
+	if v.Proxy != "" {
+		if _, err := selfupdate.ParseProxy(v.Proxy); err != nil {
+			return Vulnhub{}, fmt.Errorf("config: vulnhub.proxy: %w", err)
+		}
+	}
 	v.ProjectIDs = dedupeList(v.ProjectIDs)
 	if v.BaseURL == "" && v.APIKey == "" {
 		// Not configured: return defaults so status can report sanitized values.

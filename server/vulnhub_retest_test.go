@@ -48,13 +48,20 @@ type fakeVulnhubRetestAPI struct {
 	retestsErr    error
 	retestsVulnID string
 
-	pushRetestResult *vulnhub.PushRetestResult
-	pushRetestErr    error
-	retestPushes     []retestPushCall
+	retestPushes []retestPushCall
 
 	callbackResult json.RawMessage
 	callbackErr    error
 	callbacks      []ticketCallbackCall
+
+	// Ticket-resolution surface (v19, P3-7: retest rides the ticket callback).
+	ticketList      *vulnhub.TicketList
+	ticketListErr   error
+	ticketDetails   map[string]*vulnhub.TicketDetail
+	ticketDetailErr error
+	ticketProjectID string // default p1
+	ticketTargetID  string // default v1
+	noTicket        bool
 }
 
 func (f *fakeVulnhubRetestAPI) ListRetestPending(_ context.Context, projectID string) (*vulnhub.VulnList, error) {
@@ -101,26 +108,23 @@ func (f *fakeVulnhubRetestAPI) ListRetests(_ context.Context, vulnID string) ([]
 	return f.retests, nil
 }
 
-func (f *fakeVulnhubRetestAPI) PushRetest(_ context.Context, vulnID string, in vulnhub.PushRetestInput) (*vulnhub.PushRetestResult, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.calls++
-	f.retestPushes = append(f.retestPushes, retestPushCall{vulnID: vulnID, input: in})
-	if f.pushRetestErr != nil {
-		return nil, f.pushRetestErr
-	}
-	if f.pushRetestResult != nil {
-		cp := *f.pushRetestResult
-		return &cp, nil
-	}
-	return &vulnhub.PushRetestResult{RetestID: "rt1", Round: 1, VulnStatus: in.VulnStatus, IsFixed: in.IsFixed}, nil
-}
-
 func (f *fakeVulnhubRetestAPI) CallbackTicket(_ context.Context, ticketID string, in vulnhub.TicketCallbackInput) (json.RawMessage, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
 	f.callbacks = append(f.callbacks, ticketCallbackCall{ticketID: ticketID, input: in})
+	// Record the retest payload carried by the callback so the existing
+	// payload assertions keep working after the P3-7 rerouting.
+	if len(in.Retest) > 0 {
+		var p vulnhub.PushRetestInput
+		if json.Unmarshal(in.Retest, &p) == nil {
+			target := f.ticketTargetID
+			if target == "" {
+				target = "v1"
+			}
+			f.retestPushes = append(f.retestPushes, retestPushCall{vulnID: target, input: p})
+		}
+	}
 	if f.callbackErr != nil {
 		return nil, f.callbackErr
 	}
@@ -130,6 +134,56 @@ func (f *fakeVulnhubRetestAPI) CallbackTicket(_ context.Context, ticketID string
 		return out, nil
 	}
 	return json.RawMessage(`{"ok":true}`), nil
+}
+
+func (f *fakeVulnhubRetestAPI) ListTicketsFiltered(_ context.Context, filter vulnhub.TicketListFilter) (*vulnhub.TicketList, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	if f.ticketListErr != nil {
+		return nil, f.ticketListErr
+	}
+	if f.ticketList != nil {
+		return f.ticketList, nil
+	}
+	if f.noTicket {
+		return &vulnhub.TicketList{}, nil
+	}
+	project := f.ticketProjectID
+	if project == "" {
+		project = "p1"
+	}
+	target := f.ticketTargetID
+	if target == "" {
+		target = "v1"
+	}
+	return &vulnhub.TicketList{Items: []vulnhub.Ticket{{
+		ID: "t-1", ProjectID: project, TargetType: "vuln", TargetID: target, Status: "open",
+	}}, Total: 1}, nil
+}
+
+func (f *fakeVulnhubRetestAPI) GetTicketDetail(_ context.Context, ticketID string) (*vulnhub.TicketDetail, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	if f.ticketDetailErr != nil {
+		return nil, f.ticketDetailErr
+	}
+	if d, ok := f.ticketDetails[ticketID]; ok {
+		return d, nil
+	}
+	project := f.ticketProjectID
+	if project == "" {
+		project = "p1"
+	}
+	target := f.ticketTargetID
+	if target == "" {
+		target = "v1"
+	}
+	return &vulnhub.TicketDetail{
+		Ticket:         vulnhub.Ticket{ID: ticketID, ProjectID: project, TargetType: "vuln", TargetID: target, Status: "open"},
+		IsRetestTicket: true,
+	}, nil
 }
 
 // --- helpers ---
@@ -450,9 +504,7 @@ func TestVulnhubRetestSnapshotNotFoundAndReadErrors(t *testing.T) {
 // --- retest: success / mapping ---
 
 func TestVulnhubRetestSuccess(t *testing.T) {
-	api := &fakeVulnhubRetestAPI{pushRetestResult: &vulnhub.PushRetestResult{
-		RetestID: "rt-2", Round: 2, VulnStatus: retestStrPtr("fixed"), IsFixed: retestBoolPtr(true),
-	}}
+	api := &fakeVulnhubRetestAPI{callbackResult: json.RawMessage(`{"ok":true,"retestId":"rt-2","round":2,"vulnStatus":"fixed","isFixed":true}`)}
 	store := newMemVulnhubStore()
 	seedMappedFinding(store, 7, "p1", "v1")
 	rt := newTestRetester(api, store, serverTestView(), testVulnhubConfig())
@@ -473,12 +525,19 @@ func TestVulnhubRetestSuccess(t *testing.T) {
 	if !out.Gate.OK {
 		t.Fatalf("gate = %+v", out.Gate)
 	}
-	if api.calls != 1 || len(api.retestPushes) != 1 {
-		t.Fatalf("expected exactly one PushRetest: calls=%d pushes=%d", api.calls, len(api.retestPushes))
+	// v19 (P3-7): list tickets + probe detail + one callback carrying retest.
+	if api.calls != 3 || len(api.retestPushes) != 1 || len(api.callbacks) != 1 {
+		t.Fatalf("expected exactly one callback retest: calls=%d pushes=%d callbacks=%d", api.calls, len(api.retestPushes), len(api.callbacks))
 	}
 	call := api.retestPushes[0]
 	if call.vulnID != "v1" {
-		t.Fatalf("PushRetest vuln = %q", call.vulnID)
+		t.Fatalf("callback retest vuln = %q", call.vulnID)
+	}
+	if api.callbacks[0].ticketID != "t-1" {
+		t.Fatalf("callback ticket = %q", api.callbacks[0].ticketID)
+	}
+	if len(api.callbacks[0].input.Fields) != 0 || len(api.callbacks[0].input.TestCases) != 0 || len(api.callbacks[0].input.EvidenceIDs) != 0 {
+		t.Fatalf("retest callback must carry only the retest member: %+v", api.callbacks[0].input)
 	}
 	p := call.input
 	if p.Result != "fixed" || p.VulnStatus == nil || *p.VulnStatus != "fixed" || p.IsFixed == nil || !*p.IsFixed {
@@ -518,9 +577,7 @@ func TestVulnhubRetestSuccess(t *testing.T) {
 }
 
 func TestVulnhubRetestHandlerSuccess(t *testing.T) {
-	api := &fakeVulnhubRetestAPI{pushRetestResult: &vulnhub.PushRetestResult{
-		RetestID: "rt-2", Round: 2, VulnStatus: retestStrPtr("fixed"), IsFixed: retestBoolPtr(true),
-	}}
+	api := &fakeVulnhubRetestAPI{callbackResult: json.RawMessage(`{"ok":true,"retestId":"rt-2","round":2,"vulnStatus":"fixed","isFixed":true}`)}
 	store := newMemVulnhubStore()
 	seedMappedFinding(store, 7, "p1", "v1")
 	rt := newTestRetester(api, store, serverTestView(), testVulnhubConfig())
@@ -609,7 +666,8 @@ func TestVulnhubRetestRequiresMappedSubmission(t *testing.T) {
 	// ...but naming the project of the mapping allows it.
 	req2 := validFixedRetestRequest()
 	req2.ProjectID = "p2"
-	api3.pushRetestResult = &vulnhub.PushRetestResult{RetestID: "rt-p2", Round: 1, VulnStatus: retestStrPtr("fixed"), IsFixed: retestBoolPtr(true)}
+	api3.ticketProjectID = "p2"
+	api3.callbackResult = json.RawMessage(`{"ok":true,"retestId":"rt-p2","round":1,"vulnStatus":"fixed","isFixed":true}`)
 	out, err := rt3.Retest(ctx, 7, req2)
 	if err != nil {
 		t.Fatalf("mapped project retest: %v", err)
@@ -617,8 +675,8 @@ func TestVulnhubRetestRequiresMappedSubmission(t *testing.T) {
 	if out.ProjectID != "p2" || out.Retest == nil || out.Retest.RetestID != "rt-p2" {
 		t.Fatalf("outcome = %+v", out)
 	}
-	if api3.calls != 1 || len(api3.retestPushes) != 1 {
-		t.Fatalf("expected one PushRetest: calls=%d pushes=%d", api3.calls, len(api3.retestPushes))
+	if api3.calls != 3 || len(api3.retestPushes) != 1 {
+		t.Fatalf("expected one callback retest: calls=%d pushes=%d", api3.calls, len(api3.retestPushes))
 	}
 }
 
@@ -841,8 +899,8 @@ func TestVulnhubRetestD100StatusOverrides(t *testing.T) {
 			if !sameOptString(out.VulnStatus, tc.wantStatus) || !sameOptBool(out.IsFixed, tc.wantFixed) {
 				t.Fatalf("outcome D100 = status %v fixed %v, want %v/%v", out.VulnStatus, out.IsFixed, tc.wantStatus, tc.wantFixed)
 			}
-			if api.calls != 1 || len(api.retestPushes) != 1 {
-				t.Fatalf("expected one PushRetest: calls=%d pushes=%d", api.calls, len(api.retestPushes))
+			if api.calls != 3 || len(api.retestPushes) != 1 {
+				t.Fatalf("expected one callback retest: calls=%d pushes=%d", api.calls, len(api.retestPushes))
 			}
 			if tc.wantStatus == nil || tc.wantFixed == nil {
 				// D100 unverifiable: nulls must be explicit on the wire.
@@ -1027,7 +1085,7 @@ func TestVulnhubRetestPlatformErrorMapping(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			api := &fakeVulnhubRetestAPI{pushRetestErr: tc.apiErr}
+			api := &fakeVulnhubRetestAPI{callbackErr: tc.apiErr}
 			store := newMemVulnhubStore()
 			seedMappedFinding(store, 7, "p1", "v1")
 			rt := newTestRetester(api, store, serverTestView(), testVulnhubConfig())
@@ -1036,8 +1094,8 @@ func TestVulnhubRetestPlatformErrorMapping(t *testing.T) {
 			if re.Status != tc.wantStatus || re.Code != tc.wantCode || re.Halted != tc.wantHalted {
 				t.Fatalf("error = status=%d code=%q halted=%v, want %d/%q/%v (%+v)", re.Status, re.Code, re.Halted, tc.wantStatus, tc.wantCode, tc.wantHalted, re)
 			}
-			if api.calls != 1 || len(api.retestPushes) != 1 {
-				t.Fatalf("PushRetest must be attempted exactly once: calls=%d pushes=%d", api.calls, len(api.retestPushes))
+			if api.calls != 3 || len(api.retestPushes) != 1 {
+				t.Fatalf("callback retest must be attempted exactly once: calls=%d pushes=%d", api.calls, len(api.retestPushes))
 			}
 			if ev := findStoreEvent(store, tc.wantEvent); ev == nil {
 				t.Fatalf("missing %q event; events=%v", tc.wantEvent, store.eventKinds())
@@ -1053,7 +1111,7 @@ func TestVulnhubRetestPlatformErrorMapping(t *testing.T) {
 
 	// TICKET_CALLBACK_REQUIRED keeps the ticket hints so the caller can call
 	// the ticket-callback endpoint.
-	api := &fakeVulnhubRetestAPI{pushRetestErr: &vulnhub.APIError{
+	api := &fakeVulnhubRetestAPI{callbackErr: &vulnhub.APIError{
 		Status: 409, Code: "TICKET_CALLBACK_REQUIRED", Message: "active ticket",
 		TicketID: "t-1", CallbackURL: "https://vh.example/api/v1/report-tickets/t-1/callback",
 	}}
@@ -1069,7 +1127,7 @@ func TestVulnhubRetestPlatformErrorMapping(t *testing.T) {
 
 func TestVulnhubRetestHandlerErrorBody(t *testing.T) {
 	ctx := context.Background()
-	api := &fakeVulnhubRetestAPI{pushRetestErr: &vulnhub.APIError{
+	api := &fakeVulnhubRetestAPI{callbackErr: &vulnhub.APIError{
 		Status: 400, Code: "RETEST_EVIDENCE_REQUIRED", Message: "复测证据缺失",
 		Missing: []vulnhub.Missing{{Key: "retestEvidence", Label: "复测证据", Hint: "fixed 需 fix 证据"}},
 		Details: `{"key":"retest_fix_evidence_missing","hint":"补 fix 证据"}`,
@@ -1098,7 +1156,7 @@ func TestVulnhubRetestHandlerErrorBody(t *testing.T) {
 	}
 
 	// 409 TICKET_CALLBACK_REQUIRED surfaces ticket_id / callback_url.
-	api2 := &fakeVulnhubRetestAPI{pushRetestErr: &vulnhub.APIError{
+	api2 := &fakeVulnhubRetestAPI{callbackErr: &vulnhub.APIError{
 		Status: 409, Code: "TICKET_CALLBACK_REQUIRED", Message: "active ticket",
 		TicketID: "t-9", CallbackURL: "https://vh.example/api/v1/report-tickets/t-9/callback",
 	}}
@@ -1135,7 +1193,7 @@ func TestVulnhubRetestHandlerErrorBody(t *testing.T) {
 func TestVulnhubRetest401PersistsHaltAndBlocksNext(t *testing.T) {
 	ctx := context.Background()
 	cfg := testVulnhubConfig()
-	api := &fakeVulnhubRetestAPI{pushRetestErr: &vulnhub.APIError{Status: 401, Code: "ARTEX_KEY_REVOKED", Message: "revoked"}}
+	api := &fakeVulnhubRetestAPI{callbackErr: &vulnhub.APIError{Status: 401, Code: "ARTEX_KEY_REVOKED", Message: "revoked"}}
 	store := newMemVulnhubStore()
 	seedMappedFinding(store, 7, "p1", "v1")
 	rt := newTestRetester(api, store, serverTestView(), cfg)
@@ -1155,7 +1213,7 @@ func TestVulnhubRetest401PersistsHaltAndBlocksNext(t *testing.T) {
 
 	// The next retest is blocked locally with no remote call.
 	callsAfter := api.calls
-	api.pushRetestErr = nil
+	api.callbackErr = nil
 	_, err = rt.Retest(ctx, 7, validFixedRetestRequest())
 	if re2 := asRetestError(t, err); re2.Status != http.StatusConflict || re2.Code != "VULNHUB_HALTED" || !re2.Halted {
 		t.Fatalf("halted retest error = %+v", re2)
@@ -1661,10 +1719,101 @@ func TestVulnhubRetestRoutesRegistered(t *testing.T) {
 		{http.MethodGet, "/api/vulnhub/status"},
 		{http.MethodPost, "/api/vulnhub/test"},
 		{http.MethodPost, "/api/vulnhub/halt/clear"},
+		{http.MethodPost, "/api/vulnhub/heartbeat/retry"},
 	} {
 		req := httptest.NewRequest(tc.method, tc.path, nil)
 		if _, pattern := mux.Handler(req); pattern == "" {
 			t.Errorf("%s %s is no longer registered", tc.method, tc.path)
 		}
+	}
+}
+
+// --- v19 (P3-7): retest rides the ticket callback retest passthrough ---
+
+func TestVulnhubRetestExplicitTicketCallback(t *testing.T) {
+	ctx := context.Background()
+	api := &fakeVulnhubRetestAPI{callbackResult: json.RawMessage(
+		`{"ok":true,"retest":{"retestId":"rt-9","round":3,"vulnStatus":"fixed","isFixed":true}}`)}
+	store := newMemVulnhubStore()
+	seedMappedFinding(store, 7, "p1", "v1")
+	rt := newTestRetester(api, store, serverTestView(), testVulnhubConfig())
+
+	req := validFixedRetestRequest()
+	req.TicketID = "t-explicit"
+	out, err := rt.Retest(ctx, 7, req)
+	if err != nil {
+		t.Fatalf("Retest with explicit ticket: %v", err)
+	}
+	if out.TicketID != "t-explicit" || len(out.Callback) == 0 {
+		t.Fatalf("outcome delivery = %+v", out)
+	}
+	if out.Retest == nil || out.Retest.RetestID != "rt-9" || out.Retest.Round != 3 {
+		t.Fatalf("nested receipt = %+v", out.Retest)
+	}
+	// Explicit ticket: detail probe + callback, no list scan.
+	if api.calls != 2 || len(api.callbacks) != 1 || api.callbacks[0].ticketID != "t-explicit" {
+		t.Fatalf("calls=%d callbacks=%+v", api.calls, api.callbacks)
+	}
+	cb := api.callbacks[0].input
+	if len(cb.Fields) != 0 || len(cb.TestCases) != 0 || len(cb.EvidenceIDs) != 0 || len(cb.Retest) == 0 {
+		t.Fatalf("retest callback must carry only the retest member: %+v", cb)
+	}
+	var wire map[string]any
+	if err := json.Unmarshal(cb.Retest, &wire); err != nil {
+		t.Fatalf("wire retest: %v", err)
+	}
+	if wire["result"] != "fixed" || wire["vulnStatus"] != "fixed" || wire["isFixed"] != true {
+		t.Fatalf("wire D100 = %v", wire)
+	}
+	if ev := findStoreEvent(store, "retest_submitted"); ev == nil {
+		t.Fatal("missing retest_submitted event")
+	} else {
+		var detail map[string]any
+		_ = json.Unmarshal(ev.Detail, &detail)
+		if detail["ticket_id"] != "t-explicit" || detail["via"] != "ticket_callback" {
+			t.Fatalf("retest_submitted delivery detail = %v", detail)
+		}
+	}
+}
+
+func TestVulnhubRetestTicketResolutionErrors(t *testing.T) {
+	ctx := context.Background()
+
+	// No active ticket for the vuln → 409 RETEST_TICKET_REQUIRED, zero writes.
+	api := &fakeVulnhubRetestAPI{noTicket: true}
+	store := newMemVulnhubStore()
+	seedMappedFinding(store, 7, "p1", "v1")
+	rt := newTestRetester(api, store, serverTestView(), testVulnhubConfig())
+	_, err := rt.Retest(ctx, 7, validFixedRetestRequest())
+	re := asRetestError(t, err)
+	if re.Status != http.StatusConflict || re.Code != "RETEST_TICKET_REQUIRED" {
+		t.Fatalf("no-ticket error = %+v", re)
+	}
+	if len(api.callbacks) != 0 {
+		t.Fatalf("no-ticket retest wrote a callback: %+v", api.callbacks)
+	}
+
+	// Explicit ticket targeting another vuln → 409 RETEST_TICKET_MISMATCH.
+	api2 := &fakeVulnhubRetestAPI{ticketTargetID: "v-other"}
+	rt2 := newTestRetester(api2, store, serverTestView(), testVulnhubConfig())
+	req2 := validFixedRetestRequest()
+	req2.TicketID = "t-x"
+	if _, err := rt2.Retest(ctx, 7, req2); asRetestError(t, err).Code != "RETEST_TICKET_MISMATCH" {
+		t.Fatalf("target mismatch error = %v", err)
+	}
+	if len(api2.callbacks) != 0 {
+		t.Fatal("mismatched ticket wrote a callback")
+	}
+
+	// Explicit ticket in another project → mismatch, zero writes.
+	api3 := &fakeVulnhubRetestAPI{ticketProjectID: "p2"}
+	rt3 := newTestRetester(api3, store, serverTestView(), testVulnhubConfig())
+	req3 := validFixedRetestRequest()
+	req3.TicketID = "t-x"
+	if _, err := rt3.Retest(ctx, 7, req3); asRetestError(t, err).Code != "RETEST_TICKET_MISMATCH" {
+		t.Fatalf("project mismatch error = %v", err)
+	}
+	if len(api3.callbacks) != 0 {
+		t.Fatal("cross-project ticket wrote a callback")
 	}
 }

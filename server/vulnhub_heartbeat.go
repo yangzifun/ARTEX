@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -14,6 +16,7 @@ import (
 	"github.com/Autumn-27/artex/client/vulnhub"
 	"github.com/Autumn-27/artex/config"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/notify"
 )
 
 // VulnhubVersion is the ARTEX client version reported to the VulnHub ARTEX
@@ -36,6 +39,13 @@ const (
 
 	defaultVulnhubHeartbeatInterval = 60 * time.Second
 	maxVulnhubHeartbeatBackoff      = 10 * time.Minute
+	// maxVulnhubHeartbeatChallengeBackoff is the dedicated WAF-challenge cap
+	// (P1-2/P1-3): challenges recover quickly once the platform whitelist is
+	// fixed, so they never wait the generic 10 minutes.
+	maxVulnhubHeartbeatChallengeBackoff = vulnhub.MaxChallengeBackoff
+	// vulnhubHeartbeatAlertThreshold fires a notify-channel alert every N
+	// consecutive failures (5, 10, 15, ...).
+	vulnhubHeartbeatAlertThreshold = 5
 	// vulnhubHeartbeatPersistTimeout bounds DB reads/writes made from the loop.
 	// They use a context detached from the loop ctx so a concurrent shutdown
 	// cannot drop a halt that has to be persisted.
@@ -73,6 +83,12 @@ type VulnhubHeartbeatStatus struct {
 	ClientID            string    `json:"client_id,omitempty"`
 	ClientName          string    `json:"client_name,omitempty"`
 	ServerTime          string    `json:"server_time,omitempty"`
+	// NextAttemptAt is when the loop will retry after a failure (zero when
+	// healthy). BackoffSeconds is the current wait rounded to seconds.
+	// FailureClass buckets the last failure: challenge | auth | transport.
+	NextAttemptAt  time.Time `json:"next_attempt_at,omitempty"`
+	BackoffSeconds int       `json:"backoff_seconds"`
+	FailureClass   string    `json:"failure_class,omitempty"`
 }
 
 // vulnhubHeartbeatLoopOptions are the injectable dependencies of the loop.
@@ -86,6 +102,9 @@ type vulnhubHeartbeatLoopOptions struct {
 	now      func() time.Time
 	sleep    func(context.Context, time.Duration) error
 	logf     func(format string, args ...any)
+	// alert is fired (async) every vulnhubHeartbeatAlertThreshold consecutive
+	// failures. nil disables alerting (unit-test default).
+	alert func(ctx context.Context, failures int, lastErr error)
 }
 
 // vulnhubHeartbeatLoop implements the periodic ARTEX center heartbeat. It is
@@ -101,9 +120,15 @@ type vulnhubHeartbeatLoop struct {
 	now      func() time.Time
 	sleep    func(context.Context, time.Duration) error
 	logf     func(format string, args ...any)
+	alert    func(ctx context.Context, failures int, lastErr error)
 
 	mu     sync.Mutex
 	status VulnhubHeartbeatStatus
+	// retryNow interrupts the current backoff wait (manual "立即重试" /
+	// successful connectivity test). Only initialized for production loops
+	// (no injected sleep) so deterministic unit tests keep their fake sleep.
+	retryNow     chan struct{}
+	retryPending bool
 }
 
 func newVulnhubHeartbeatLoop(api vulnhubHeartbeatAPI, store vulnhubHeartbeatStore, o vulnhubHeartbeatLoopOptions) *vulnhubHeartbeatLoop {
@@ -128,12 +153,16 @@ func newVulnhubHeartbeatLoop(api vulnhubHeartbeatAPI, store vulnhubHeartbeatStor
 		version = vulnhubReportedVersion()
 	}
 	egressIP := strings.TrimSpace(o.egressIP)
-	return &vulnhubHeartbeatLoop{
+	l := &vulnhubHeartbeatLoop{
 		api: api, store: store, interval: interval,
 		version: version, egressIP: egressIP, keyHash: o.keyHash,
-		now: now, sleep: sleep, logf: logf,
+		now: now, sleep: sleep, logf: logf, alert: o.alert,
 		status: VulnhubHeartbeatStatus{Version: version, EgressIP: egressIP},
 	}
+	if o.sleep == nil {
+		l.retryNow = make(chan struct{}, 1)
+	}
+	return l
 }
 
 func sleepVulnhubHeartbeat(ctx context.Context, d time.Duration) error {
@@ -184,10 +213,51 @@ func (l *vulnhubHeartbeatLoop) run(ctx context.Context) {
 		if wait <= 0 {
 			wait = l.interval
 		}
-		if err := l.sleep(ctx, wait); err != nil {
+		if err := l.waitNext(ctx, wait); err != nil {
 			return
 		}
 	}
+}
+
+// waitNext sleeps until the next attempt, interruptible by requestRetry when
+// the loop runs with the production timer (retryNow != nil).
+func (l *vulnhubHeartbeatLoop) waitNext(ctx context.Context, wait time.Duration) error {
+	if l.retryNow == nil {
+		return l.sleep(ctx, wait)
+	}
+	t := time.NewTimer(wait)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	case <-l.retryNow:
+		return nil
+	}
+}
+
+// requestRetry resets the visible backoff and asks the loop to attempt a
+// heartbeat immediately. The next failure (if any) restarts the backoff from
+// the base interval instead of continuing the doubled sequence. It returns
+// false when the loop is not running.
+func (l *vulnhubHeartbeatLoop) requestRetry() bool {
+	l.mu.Lock()
+	if !l.status.Running {
+		l.mu.Unlock()
+		return false
+	}
+	l.retryPending = true
+	l.status.NextAttemptAt = l.now()
+	l.status.BackoffSeconds = 0
+	l.mu.Unlock()
+	if l.retryNow != nil {
+		select {
+		case l.retryNow <- struct{}{}:
+		default:
+		}
+	}
+	return true
 }
 
 // tick performs exactly one heartbeat attempt and reports whether the loop
@@ -217,7 +287,9 @@ func (l *vulnhubHeartbeatLoop) tick(ctx context.Context) (stop bool, wait time.D
 	}
 	failures := l.markFailure(started, err)
 	var ae *vulnhub.APIError
-	if errors.As(err, &ae) {
+	// WAF challenges are transport-class even when they carry a 401/403
+	// status: never halt, never stop the loop (v19, P1-2).
+	if errors.As(err, &ae) && !vulnhub.IsWAFChallenge(err) {
 		if vulnhub.IsRevoked(err) {
 			// 401 ARTEX_KEY_REVOKED / ARTEX_KEY_EXPIRED: the credential is
 			// unusable. Persist the same global halt the submitter uses and
@@ -231,9 +303,49 @@ func (l *vulnhubHeartbeatLoop) tick(ctx context.Context) (stop bool, wait time.D
 			return true, 0
 		}
 	}
-	wait = vulnhubHeartbeatBackoff(l.interval, failures)
+	if vulnhub.IsWAFChallenge(err) {
+		var ra time.Duration
+		if ae != nil {
+			ra = ae.RetryAfter
+		}
+		wait = vulnhubHeartbeatChallengeBackoff(l.interval, failures, ra)
+	} else {
+		wait = vulnhubHeartbeatBackoff(l.interval, failures)
+	}
+	if l.consumeRetryPending() {
+		// A manual retry resets the backoff growth: the next wait after a
+		// failed immediate attempt starts from the base interval again.
+		if vulnhub.IsWAFChallenge(err) {
+			wait = minDuration(vulnhubHeartbeatChallengeBackoff(l.interval, 1, 0), wait)
+		} else {
+			wait = minDuration(l.interval, wait)
+		}
+	}
+	nextAt := l.now().Add(wait)
+	l.update(func(st *VulnhubHeartbeatStatus) {
+		st.NextAttemptAt = nextAt
+		st.BackoffSeconds = int(wait / time.Second)
+	})
+	if l.alert != nil && failures >= vulnhubHeartbeatAlertThreshold && failures%vulnhubHeartbeatAlertThreshold == 0 {
+		go l.alert(ctx, failures, err)
+	}
 	l.logf("[vulnhub] heartbeat attempt %d failed: %v; retrying in %s", failures, err, wait)
 	return false, wait
+}
+
+func (l *vulnhubHeartbeatLoop) consumeRetryPending() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	p := l.retryPending
+	l.retryPending = false
+	return p
+}
+
+func minDuration(a, b time.Duration) time.Duration {
+	if a < b {
+		return a
+	}
+	return b
 }
 
 // markSuccess records a successful heartbeat and clears the previous error.
@@ -247,6 +359,10 @@ func (l *vulnhubHeartbeatLoop) markSuccess(at time.Time, res *vulnhub.HeartbeatR
 	l.status.LastError = ""
 	l.status.LastErrorAt = time.Time{}
 	l.status.ConsecutiveFailures = 0
+	l.status.NextAttemptAt = time.Time{}
+	l.status.BackoffSeconds = 0
+	l.status.FailureClass = ""
+	l.retryPending = false
 	if res != nil {
 		l.status.ClientID = res.ClientID
 		l.status.ClientName = res.ClientName
@@ -264,6 +380,7 @@ func (l *vulnhubHeartbeatLoop) markFailure(at time.Time, err error) int {
 	l.status.LastErrorAt = at
 	l.status.LastError = err.Error()
 	l.status.ConsecutiveFailures++
+	l.status.FailureClass = vulnhub.FailureClassOf(err)
 	return l.status.ConsecutiveFailures
 }
 
@@ -334,6 +451,11 @@ func (l *vulnhubHeartbeatLoop) clearStaleHalt(ctx context.Context, started time.
 // consecutive failures: interval, 2×interval, 4×interval, … capped at
 // maxVulnhubHeartbeatBackoff and never shorter than the configured interval.
 func vulnhubHeartbeatBackoff(interval time.Duration, failures int) time.Duration {
+	return vulnhubHeartbeatBackoffCapped(interval, failures, maxVulnhubHeartbeatBackoff)
+}
+
+// vulnhubHeartbeatBackoffCapped is the doubling sequence with an explicit cap.
+func vulnhubHeartbeatBackoffCapped(interval time.Duration, failures int, cap time.Duration) time.Duration {
 	if interval <= 0 {
 		interval = defaultVulnhubHeartbeatInterval
 	}
@@ -342,13 +464,30 @@ func vulnhubHeartbeatBackoff(interval time.Duration, failures int) time.Duration
 	}
 	d := interval
 	for i := 1; i < failures; i++ {
-		if d >= maxVulnhubHeartbeatBackoff {
+		if d >= cap {
 			break
 		}
 		d *= 2
 	}
-	if d > maxVulnhubHeartbeatBackoff && interval <= maxVulnhubHeartbeatBackoff {
-		d = maxVulnhubHeartbeatBackoff
+	if d > cap && interval <= cap {
+		d = cap
+	}
+	return d
+}
+
+// vulnhubHeartbeatChallengeBackoff is the dedicated WAF-challenge sequence:
+// the doubling backoff capped at 2 minutes, respecting Retry-After but never
+// waiting longer than the cap.
+func vulnhubHeartbeatChallengeBackoff(interval time.Duration, failures int, retryAfter time.Duration) time.Duration {
+	d := vulnhubHeartbeatBackoffCapped(interval, failures, maxVulnhubHeartbeatChallengeBackoff)
+	if retryAfter > 0 {
+		d = retryAfter
+	}
+	if d > maxVulnhubHeartbeatChallengeBackoff {
+		d = maxVulnhubHeartbeatChallengeBackoff
+	}
+	if d <= 0 {
+		d = interval
 	}
 	return d
 }
@@ -450,6 +589,7 @@ func (s *Server) startVulnhubHeartbeat() {
 	cli, err := vulnhub.New(vulnhub.Options{
 		BaseURL: cfg.BaseURL, APIKey: cfg.APIKey, AuthHeader: cfg.AuthHeader,
 		Timeout: timeout, UserAgent: "artex/" + vulnhubReportedVersion(),
+		Proxy: cfg.Proxy,
 	})
 	if err != nil {
 		log.Printf("[vulnhub] heartbeat not started: %v", err)
@@ -461,9 +601,70 @@ func (s *Server) startVulnhubHeartbeat() {
 		egressIP: vulnhubHeartbeatEgressIP(),
 		keyHash:  vulnhubKeyHash(cfg.APIKey),
 		logf:     log.Printf,
+		alert:    s.vulnhubHeartbeatAlert,
 	})
 	if !registerVulnhubHeartbeatLoop(s, loop) {
 		return
 	}
 	go loop.run(s.ctx)
+}
+
+// VulnhubHeartbeatRetryNow resets the heartbeat backoff and triggers an
+// immediate attempt ("立即重试" / a successful connectivity test). It returns
+// false when no loop is running (not configured, halted on 401, or stopped on
+// 403 — those semantics are unchanged and need a config fix / restart).
+func (s *Server) VulnhubHeartbeatRetryNow() bool {
+	if s == nil {
+		return false
+	}
+	vulnhubHeartbeatLoopsMu.Lock()
+	loop := vulnhubHeartbeatLoops[s]
+	vulnhubHeartbeatLoopsMu.Unlock()
+	if loop == nil {
+		return false
+	}
+	return loop.requestRetry()
+}
+
+// vulnhubHeartbeatAlert pushes a consecutive-failure alert through every
+// enabled notify channel (reusing the notify module, same direct-send path as
+// the channel test endpoint). Best-effort: a channel failure is logged and
+// never affects the heartbeat loop. Called asynchronously by the loop.
+func (s *Server) vulnhubHeartbeatAlert(ctx context.Context, failures int, lastErr error) {
+	if s == nil || s.m == nil || s.m.pg == nil {
+		return
+	}
+	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	channels, err := s.m.pg.ListNotificationChannels(actx)
+	if err != nil {
+		log.Printf("[vulnhub] heartbeat alert: read notify channels failed: %v", err)
+		return
+	}
+	msg := notify.Message{
+		Items: []notify.Item{{
+			FindingID: 0,
+			Name:      "VulnHub 心跳连败告警",
+			VulnClass: "峰巢连接",
+			Severity:  "high",
+			Summary:   fmt.Sprintf("ARTEX → 峰巢心跳已连续失败 %d 次：%v", failures, lastErr),
+		}},
+		HomeURL: s.notifierBaseURL(s.m.pg),
+	}
+	for _, ch := range channels {
+		if ch == nil || !ch.IsEnabled() {
+			continue
+		}
+		channel, ok := notify.Get(ch.Kind)
+		if !ok {
+			continue
+		}
+		var cfg map[string]any
+		if len(ch.Config) > 0 {
+			_ = json.Unmarshal(ch.Config, &cfg)
+		}
+		if _, serr := channel.Send(actx, cfg, msg); serr != nil {
+			log.Printf("[vulnhub] heartbeat alert via %s failed: %v", ch.Kind, serr)
+		}
+	}
 }

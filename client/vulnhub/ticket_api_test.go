@@ -3,7 +3,6 @@ package vulnhub
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/url"
 	"testing"
@@ -219,86 +218,5 @@ func TestTicketDetailIsRetestSignals(t *testing.T) {
 				t.Fatalf("IsRetest() = %v, want %v (detail %+v)", got, tc.want, d)
 			}
 		})
-	}
-}
-
-func TestReplyTicketPostsBodyAndVisibility(t *testing.T) {
-	var gotMethod, gotPath string
-	var raw []byte
-	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
-		gotMethod, gotPath = r.Method, r.URL.Path
-		raw, _ = io.ReadAll(r.Body)
-		w.WriteHeader(http.StatusCreated)
-		_, _ = w.Write([]byte(`{"id":"r1","ticketId":"t-1","no":"T-1","status":"answered","visibility":"public","reviewId":"rv1"}`))
-	})
-	out, err := c.ReplyTicket(context.Background(), "t-1", "已收到反馈，正在补充材料。", "public")
-	if err != nil {
-		t.Fatalf("ReplyTicket: %v", err)
-	}
-	if gotMethod != http.MethodPost || gotPath != "/api/v1/report-tickets/t-1/replies" {
-		t.Fatalf("request = %s %s", gotMethod, gotPath)
-	}
-	var body map[string]any
-	if err := json.Unmarshal(raw, &body); err != nil {
-		t.Fatalf("body %q: %v", raw, err)
-	}
-	if body["body"] != "已收到反馈，正在补充材料。" || body["visibility"] != "public" {
-		t.Fatalf("reply body = %v", body)
-	}
-	if out == nil || out.ID != "r1" || out.Status != "answered" || out.ReviewID != "rv1" {
-		t.Fatalf("reply receipt = %+v", out)
-	}
-
-	// Validation happens client-side before any request.
-	calls := 0
-	c2, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) { calls++ })
-	for _, tc := range []struct {
-		body, visibility string
-	}{
-		{"", "public"},
-		{"   ", "public"},
-		{"x", "everyone"},
-		{"x", ""},
-		{string(make([]byte, TicketReplyMax+1)), "public"},
-	} {
-		if _, err := c2.ReplyTicket(context.Background(), "t-1", tc.body, tc.visibility); err == nil {
-			t.Errorf("invalid reply accepted: body=%d vis=%q", len(tc.body), tc.visibility)
-		}
-	}
-	if _, err := c2.ReplyTicket(context.Background(), "", "x", "public"); err == nil {
-		t.Error("empty ticket id accepted")
-	}
-	if calls != 0 {
-		t.Fatalf("invalid replies reached the platform: %d calls", calls)
-	}
-}
-
-func TestUpdateTicketStatusPatches(t *testing.T) {
-	var gotMethod, gotPath string
-	var raw []byte
-	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
-		gotMethod, gotPath = r.Method, r.URL.Path
-		raw, _ = io.ReadAll(r.Body)
-		_, _ = w.Write([]byte(`{"id":"t-1","no":"T-1","status":"closed","changed":true,"closedAt":"2026-12-23T12:00:00Z"}`))
-	})
-	out, err := c.UpdateTicketStatus(context.Background(), "t-1", "closed")
-	if err != nil {
-		t.Fatalf("UpdateTicketStatus: %v", err)
-	}
-	if gotMethod != http.MethodPatch || gotPath != "/api/v1/report-tickets/t-1" {
-		t.Fatalf("request = %s %s", gotMethod, gotPath)
-	}
-	var body map[string]any
-	if err := json.Unmarshal(raw, &body); err != nil {
-		t.Fatal(err)
-	}
-	if body["status"] != "closed" {
-		t.Fatalf("patch body = %v", body)
-	}
-	if out == nil || out.Status != "closed" || !out.Changed {
-		t.Fatalf("status receipt = %+v", out)
-	}
-	if _, err := c.UpdateTicketStatus(context.Background(), "t-1", "bogus"); err == nil {
-		t.Fatal("invalid status accepted")
 	}
 }

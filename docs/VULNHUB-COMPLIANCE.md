@@ -41,6 +41,7 @@
 - `scripts/build-vulnhub.sh`、`scripts/build-vulnhub.ps1`：受管构建/钉版/打包/SHA256 清单；
 - `docs/VULNHUB-*.md`、`NOTICE-VULNHUB.md`、`README.md`、`CHANGELOG.md`：部署、合规、使用与变更说明；
 - 上游功能与安全修复均保留；未删除上游版权/许可声明（`LICENSE`、README 上游归属与声明保留）。
+- **v0.3.43-vulnhub.19（2026-12-26）自身缺陷修复**：峰巢通道出站代理显式化（默认直连，不继承环境代理）、WAF 挑战分类与传输类退避、心跳可观测/立即重试/连败告警、复测期新发现默认放行（对齐平台 D26）、门禁 typeDetails/cvss 对齐、bulk 验证头与结果回写、越子集写路由与死 SDK 清理（复测改走工单回调透传）、错误码映射文档化、`/api/health` 无 JWT 版本+心跳摘要。修改明细见 `CHANGELOG.md` 与 `docs/VULNHUB-CLIENT.md §16`；上游版权/许可与 AGPL §13 义务不变。
 
 **变更标记要求**：对外分发（含内部分发）时请保留 `CHANGELOG.md`、`NOTICE-VULNHUB.md` 与 `BUILD-INFO.txt`，并在发布说明中写明基于上游 v0.3.43 的修改版；不要移除或改写上游版权与免责声明。所有本仓修改均以 AGPL-3.0 授权；不附加与 AGPL-3.0 冲突的限制。
 

@@ -58,6 +58,7 @@ func newVulnhubScopeClient(cfg config.Vulnhub) (*vulnhub.Client, error) {
 		Timeout:              time.Duration(cfg.TimeoutSeconds) * time.Second,
 		UserAgent:            "artex/" + BuildVersion,
 		ScopeRequestInterval: vulnhubScopeRequestInterval(),
+		Proxy:                cfg.Proxy,
 	})
 }
 
